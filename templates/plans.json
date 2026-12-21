@@ -1,0 +1,209 @@
+{
+  "templates": [
+    {
+      "id": "two-step",
+      "name": "2 人：实现 + 评审",
+      "description": "一个实现工程师完成改动，再由独立评审员验收；适合小中型功能与修复。",
+      "plan": {
+        "description": "实现 → 独立评审（2 员工）",
+        "employees": {
+          "implementer": {
+            "name": "实现工程师",
+            "role_file": ".agents/roles/implementer.md"
+          },
+          "reviewer": {
+            "name": "评审员",
+            "role_file": ".agents/roles/reviewer.md"
+          }
+        },
+        "steps": [
+          {
+            "id": "implement",
+            "title": "实现需求并完成本地验证",
+            "employee": "implementer",
+            "depends_on": [],
+            "instructions": "根据用户需求在授权范围内实现改动，运行相关构建/测试，写出交接文档记录改动、测试命令与结果。",
+            "inputs": ["用户需求", "仓库相关源码/测试/文档"],
+            "outputs": [".agent-flow/<task_id>/handoffs/implement.md"],
+            "acceptance": [
+              "交接文档存在且包含改动摘要、修改文件清单、测试/构建命令与结果",
+              "相关本地测试/构建通过，未越界修改范围外文件"
+            ],
+            "max_retries": 2
+          },
+          {
+            "id": "review",
+            "title": "独立评审与验收",
+            "employee": "reviewer",
+            "depends_on": ["implement"],
+            "instructions": "阅读实现交接文档与仓库改动，运行必要的只读检查/测试，逐条对照验收标准评审并写出评审报告；不得修改业务源码。",
+            "inputs": [".agent-flow/<task_id>/handoffs/implement.md"],
+            "outputs": [".agent-flow/<task_id>/handoffs/review.md"],
+            "acceptance": [
+              "评审报告逐条给出验收结果（PASS/FAIL）与证据",
+              "所有检查通过，无未解决的阻塞问题"
+            ],
+            "max_retries": 2
+          }
+        ]
+      }
+    },
+    {
+      "id": "three-step",
+      "name": "3 人：设计 → 实现 → 测试",
+      "description": "先产出设计与可量化验收标准，再实现并由独立测试工程师验收；适合需求较复杂、需要方案先行的改动。",
+      "plan": {
+        "description": "设计 → 实现 → 独立测试（3 员工）",
+        "employees": {
+          "designer": {
+            "name": "设计员工",
+            "role_file": ".agents/roles/designer.md"
+          },
+          "implementer": {
+            "name": "实现工程师",
+            "role_file": ".agents/roles/implementer.md"
+          },
+          "tester": {
+            "name": "测试工程师",
+            "role_file": ".agents/roles/tester.md"
+          }
+        },
+        "steps": [
+          {
+            "id": "design",
+            "title": "调研并产出设计方案",
+            "employee": "designer",
+            "depends_on": [],
+            "instructions": "只读调研仓库与需求，写出设计方案，包含问题背景、方案与架构影响、涉及文件清单、风险与回滚、可量化验收标准（AC-xx）。",
+            "inputs": ["用户需求", "仓库相关源码/配置/测试/文档"],
+            "outputs": [".agent-flow/<task_id>/DESIGN.md"],
+            "acceptance": [
+              "DESIGN.md 存在且包含五个必需章节",
+              "每条 AC 有唯一编号、量化通过条件、验证方式与证据来源"
+            ],
+            "max_retries": 2
+          },
+          {
+            "id": "implement",
+            "title": "按设计实现并自测",
+            "employee": "implementer",
+            "depends_on": ["design"],
+            "instructions": "严格按 DESIGN.md 的方案和文件清单实现并运行相关本地测试，写出实施交接文档。",
+            "inputs": [".agent-flow/<task_id>/DESIGN.md"],
+            "outputs": [".agent-flow/<task_id>/handoffs/implement.md"],
+            "acceptance": [
+              "实施交接文档存在，包含改动、文件清单、测试命令与结果",
+              "本地构建/测试通过，未修改 DESIGN.md 范围外文件"
+            ],
+            "max_retries": 2
+          },
+          {
+            "id": "test",
+            "title": "独立测试与验收",
+            "employee": "tester",
+            "depends_on": ["implement"],
+            "instructions": "对照 DESIGN.md 的每条 AC 与实施交接运行独立测试/检查，写出测试报告；不得修改源码或测试代码。",
+            "inputs": [
+              ".agent-flow/<task_id>/DESIGN.md",
+              ".agent-flow/<task_id>/handoffs/implement.md"
+            ],
+            "outputs": [".agent-flow/<task_id>/handoffs/test-report.md"],
+            "acceptance": [
+              "测试报告逐条列出 AC 结果（PASS/FAIL/未验证）与证据",
+              "所有 AC 通过且有测试命令/输出证据"
+            ],
+            "max_retries": 2
+          }
+        ]
+      }
+    },
+    {
+      "id": "four-parallel",
+      "name": "4 人：分析 → 并行前后端 → 评审",
+      "description": "先分析契约，再让后端与前端并行实现，最后统一评审；演示 fan-out / fan-in 依赖与并行员工。",
+      "plan": {
+        "description": "analysis → (backend ‖ frontend) → review（4 员工）",
+        "employees": {
+          "analyst": {
+            "name": "需求分析师",
+            "role_file": ".agents/roles/analyst.md"
+          },
+          "backend-dev": {
+            "name": "后端工程师",
+            "role_file": ".agents/roles/backend-dev.md"
+          },
+          "frontend-dev": {
+            "name": "前端工程师",
+            "role_file": ".agents/roles/frontend-dev.md"
+          },
+          "reviewer": {
+            "name": "评审员",
+            "role_file": ".agents/roles/reviewer.md"
+          }
+        },
+        "steps": [
+          {
+            "id": "analysis",
+            "title": "分析需求与接口契约",
+            "employee": "analyst",
+            "depends_on": [],
+            "instructions": "只读分析需求与现有实现，明确接口/数据/交互契约、涉及文件清单与验收标准，写出分析交接文档。",
+            "inputs": ["用户需求", "仓库相关代码/测试/文档"],
+            "outputs": [".agent-flow/<task_id>/handoffs/analysis.md"],
+            "acceptance": [
+              "分析文档存在，包含目标、契约、影响文件清单与可验证验收标准",
+              "未修改业务源码或测试"
+            ],
+            "max_retries": 2
+          },
+          {
+            "id": "backend",
+            "title": "实现后端改动与测试",
+            "employee": "backend-dev",
+            "depends_on": ["analysis"],
+            "instructions": "依据 analysis 契约实现后端部分并运行相关测试；只改后端范围，写出后端交接文档。",
+            "inputs": [".agent-flow/<task_id>/handoffs/analysis.md"],
+            "outputs": [".agent-flow/<task_id>/handoffs/backend.md"],
+            "acceptance": [
+              "后端测试通过且输出记录在交接文档",
+              "修改文件仅在后端范围，未修改契约或前端文件"
+            ],
+            "max_retries": 2
+          },
+          {
+            "id": "frontend",
+            "title": "实现前端改动与测试",
+            "employee": "frontend-dev",
+            "depends_on": ["analysis"],
+            "instructions": "依据 analysis 契约实现前端部分并运行相关测试/构建；只改前端范围，写出前端交接文档。",
+            "inputs": [".agent-flow/<task_id>/handoffs/analysis.md"],
+            "outputs": [".agent-flow/<task_id>/handoffs/frontend.md"],
+            "acceptance": [
+              "前端测试/构建通过且输出记录在交接文档",
+              "修改文件仅在前端范围，未修改契约或后端文件"
+            ],
+            "max_retries": 2
+          },
+          {
+            "id": "review",
+            "title": "综合评审与回归检查",
+            "employee": "reviewer",
+            "depends_on": ["backend", "frontend"],
+            "instructions": "阅读三份交接与相关改动，运行必要测试/检查，逐条对照验收标准评审并写出评审报告；不得修改业务源码。",
+            "inputs": [
+              ".agent-flow/<task_id>/handoffs/analysis.md",
+              ".agent-flow/<task_id>/handoffs/backend.md",
+              ".agent-flow/<task_id>/handoffs/frontend.md"
+            ],
+            "outputs": [".agent-flow/<task_id>/handoffs/review.md"],
+            "acceptance": [
+              "评审报告逐条给出 PASS/FAIL 与证据",
+              "所有测试/检查通过，无未解决阻塞问题"
+            ],
+            "max_retries": 2
+          }
+        ]
+      }
+    }
+  ]
+}

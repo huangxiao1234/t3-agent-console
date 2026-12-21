@@ -1,0 +1,210 @@
+# T3 Agent Console
+
+> 面向 [T3 Code](https://github.com/pingdotgg/t3code) 的多员工协作中控台：用一个交互友好的 Web 界面驱动底层 T3 Code 线程与 [t3-agent-flow](https://gitee.com/wonghiu/t3-agent-flow) 工作流引擎——可视化 DAG、复用员工线程、审批、重试、产物预览与实时日志，一步到位。
+
+- **真实 T3 Code 集成**：通过 T3 Code 官方 MCP 端点调用 `t3_thread_launch` / `t3_thread_send` / `t3_thread_wait` / `t3_thread_read` / `t3_environment_read` / `t3_thread_list` 等工具。
+- **零外部依赖**：Node.js 18+（仅标准库）+ Python 3.9+（内置工作流引擎）+ 原生前端；无需数据库、构建工具或 npm install。
+- **不 fork T3 Code**：作为独立 sidecar 控制台接入已安装的 T3 Code，升级 T3 Code 不冲突；也内置「本地演示模拟」模式，无需 T3 环境即可体验完整界面和工作流。
+- **通用多员工协作**：支持 1..N 个员工、任意无环依赖 DAG、可复用线程注册表、每步独立重试预算、审批透传与 `BLOCKED` 熔断。
+
+## 功能一览
+
+| 模块 | 能力 |
+| --- | --- |
+| **协作总览 Dashboard** | 任务/运行/审批/阻塞/完成统计、进行中任务进度、模板快速入口、工作区与连接状态、一键初始化示例角色 |
+| **任务列表** | 按状态筛选、进度条、运行/审批/阻塞标记、活动自动刷新 |
+| **新建任务向导** | 内置 2 人 / 3 人 / 4 人并行模板；可视化编辑 N 个员工（employee_id、角色规范路径）与步骤（指令、输入/输出、验收标准、依赖多选、重试次数）；实时 DAG 预览与结构校验；可自动开始 |
+| **任务详情** | 任务状态与指标卡、SVG 依赖图（点击定位步骤）、步骤卡片（回传摘要、验收标准、产物/输出可点击预览）、执行历史时间线、自动化日志、审批批准/拒绝、步骤重置（级联下游/清空重试）、开始/继续/停止自动推进 |
+| **员工线程** | 查看注册表所有员工：角色、`role_file`、状态（未初始化/活跃/退役）、T3 线程链接、最近任务与最近使用时间；注册表格式校验；一键初始化示例角色与模板 |
+| **连接设置** | 工作区目录、执行模式（T3 真实线程 / 本地演示模拟）、MCP Endpoint/Token、projectId/environmentId、等待超时；测试 T3 连接；Token 仅存本机 `.data/config.json`（0600）且不回显 |
+| **真实集成** | 自动读取 `T3_ACP_MCP_ENDPOINT` / `T3_ACP_MCP_AUTHORIZATION`（或 `T3_MCP_TOKEN`）；从 T3 Code 环境启动即可零配置连接 |
+| **演示模式** | `mock` 桥模拟可复用线程与四行回传，自动生成占位产物，不调用真实 T3 线程，适合离线体验/测试 |
+
+## 架构
+
+```mermaid
+flowchart LR
+    U[浏览器 SPA<br/>public/] -->|REST /api| S[Node HTTP Server<br/>server.mjs]
+    S -->|spawn CLI| E[agent_flow.py<br/>DAG / STATE.json 引擎]
+    S -->|Runner 自动推进| R[Task Runner<br/>ready → start → dispatch → wait → finish]
+    R -->|MCP Streamable HTTP JSON-RPC| T[T3 Code MCP 端点<br/>127.0.0.1:3773/mcp]
+    T -->|t3_thread_launch / send / wait / read| W[N 个可复用员工线程]
+    W -->|写交接文件| F[工作区 .agent-flow/&lt;task_id&gt;/]
+    E --> F
+    R --> L[console-events.jsonl / STATE.json]
+    S -->|MockBridge| M[本地演示模拟员工]
+```
+
+### 一次任务的执行过程
+
+1. 在「新建任务」选模板或自定义员工/步骤/DAG，提交后控制台写入 `.agent-flow/<task_id>/plan.json` 并调用 `agent_flow.py init --plan` 生成 `STATE.json`。
+2. 自动推进器循环读取状态：检查 `WAITING_APPROVAL` / `BLOCKED` / `DONE`；取 `PENDING` 且依赖全部 `PASS`/`SKIPPED` 的 ready 步骤；调用 `agent_flow.py start`。
+3. 解析目标员工线程：
+   - 无记录 / `uninitialized` / 空 `threadId` / `retired` → 调用 `t3_thread_launch` 创建并登记到 `.agent-flow/employees.json`；
+   - `active` → 调用 `t3_thread_send` 复用；新任务 `freshContext: true`，同任务后续步骤/重试/追问 `freshContext: false`。
+4. 发送自包含 Prompt（角色规范、任务/步骤、输入、输出、验收标准、允许写入边界、失败摘要），随后循环 `t3_thread_wait` 等待并用 `t3_thread_read` 读取最终 assistant 消息。
+5. 解析严格四行协议 `STATUS / ARTIFACT / SUMMARY / NEXT_ACTION`，校验声明的输出文件存在；调用 `agent_flow.py finish` 记录 `PASS` / `FAIL` / `SKIPPED`：
+   - `FAIL` 预算内自动 `retry_count += 1` 并回到 `PENDING`，同一线程带失败摘要重试；耗尽 → `BLOCKED`；
+   - 员工 `BLOCKED` → 标记 `WAITING_APPROVAL`，界面出现审批卡片；批准后向同一线程发送恢复指令并继续等待，拒绝则 `BLOCKED`。
+6. 全部步骤完成 → `DONE`；每一步与每次回传都写入历史与 `console-events.jsonl`，界面实时刷新。
+
+更详细的设计说明见 [docs/architecture.md](docs/architecture.md)。
+
+## 快速开始
+
+### 前置条件
+
+- **T3 Code**（真实模式需要；版本验证过 `0.1.17`，MCP 端点默认 `http://127.0.0.1:3773/mcp`）
+- **Node.js 18+**（当前验证 24.10）
+- **Python 3.9+**（运行内置 `engine/agent_flow.py`）
+- 一个作为工作区的项目目录（任意目录；控制台会在其中创建 `.agent-flow/` 与 `.agents/roles/`）
+
+### 方式 A：从 T3 Code 环境启动（真实线程，推荐）
+
+在 T3 Code 的线程终端里执行（进程会继承 `T3_ACP_MCP_ENDPOINT` 与 `T3_ACP_MCP_AUTHORIZATION`，无需手填 Token）：
+
+```bash
+# 获取本仓库（或 clone 你的 Gitee 仓库）
+git clone https://gitee.com/wonghiu/t3-agent-console.git
+cd t3-agent-console
+
+# 指定要协作的工作区（默认是当前目录）；启动控制台
+AGENT_FLOW_WORKSPACE=/path/to/your/project node server.mjs
+```
+
+打开 <http://127.0.0.1:4173>：
+
+1. 右上/侧边栏显示 **T3 Code 已连接**（显示 server 版本）。
+2. 进入「连接设置」→ 确认工作区路径 → 点击「初始化示例角色、模板与注册表」。
+3. 进入「新建任务」→ 选一个模板（如 `4 人：分析 → 并行前后端 → 评审`）→ 填写需求 → 创建并自动推进。
+4. 在任务详情页查看 DAG、步骤回传、产物预览、日志，审批/重置/继续自动推进。
+
+> 如果控制台不是从 T3 Code 环境启动的，在「连接设置」里填写 MCP Endpoint 与 Token 并点击「测试 T3 连接」即可。
+> Token 可通过 T3 Code 线程环境变量 `T3_ACP_MCP_AUTHORIZATION` 获取（格式为 `Bearer ...`，界面可只填 Token 部分）。
+
+### 方式 B：本地演示模拟（无需 T3 Code）
+
+```bash
+AGENT_CONSOLE_MODE=mock AGENT_FLOW_WORKSPACE=/tmp/agent-console-demo node server.mjs
+```
+
+打开 <http://127.0.0.1:4173>，在「新建任务」使用任意模板即可体验完整流程：模拟员工会在几百毫秒内返回 `PASS`、写入占位交接文件并复用模拟线程。界面顶部会明确标注「演示模式 · 本地模拟」，不会调用真实 T3 Code。
+
+### 环境变量
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `PORT` | `4173` | HTTP 服务端口 |
+| `HOST` | `127.0.0.1` | 监听地址；设为 `0.0.0.0` 可供局域网访问（注意 Token 安全） |
+| `AGENT_FLOW_WORKSPACE` | 当前工作目录 | 被协作的工作区；界面设置可覆盖并持久化到 `.data/config.json` |
+| `AGENT_CONSOLE_DATA` | `<console>/.data` | 控制台配置目录（`config.json`，0600） |
+| `AGENT_CONSOLE_MODE` | `t3` | `t3` 真实线程 / `mock` 本地演示（界面可切换） |
+| `T3_ACP_MCP_ENDPOINT` / `T3_MCP_ENDPOINT` | `http://127.0.0.1:3773/mcp` | T3 Code MCP 端点 |
+| `T3_ACP_MCP_AUTHORIZATION` / `T3_MCP_TOKEN` | 无 | MCP 认证（支持 `Bearer ...` 或裸 Token） |
+| `AGENT_CONSOLE_STEP_TIMEOUT_MS` | `600000` | 单步等待员工线程完成超时（毫秒） |
+
+> 优先级：界面保存的配置（Endpoint/Token）> 环境变量 > 默认值。Token 不会通过 API 回显给前端。
+
+## 页面与操作指南
+
+### 新建任务
+
+- **模板**：`2 人：实现 + 评审`、`3 人：设计 → 实现 → 测试`、`4 人：分析 → 并行前后端 → 评审`、`空白计划`。
+- **员工**：每个员工包含 `employee_id`、显示名、`role_file`（角色规范路径，相对工作区根目录）。新增/修改员工会影响步骤的「执行员工」下拉框。
+- **步骤**：`id`、标题、执行员工、`depends_on` 多选、`max_retries`、`instructions`、`inputs`、`outputs`、`acceptance`。输出路径支持 `<task_id>` 占位符，创建任务时由服务端替换为实际任务 ID。
+- **实时预览**：右侧显示 DAG 图与校验结果；客户端与服务端（`agent_flow.py`）双重校验 ID、依赖存在性、环、未声明员工等。
+- **创建后立即自动推进**：勾选后控制台立刻启动 Runner；若真实模式未配置 Token，会创建任务但跳过自动启动并给出提示。
+
+### 任务详情
+
+- **DAG 图**：按最长依赖路径分列，箭头显示依赖方向；节点颜色对应状态。点击节点定位到步骤卡片。
+- **步骤卡片**：查看指令、输入、期望输出、验收标准、最近回传摘要、已登记产物；点击产物名通过安全文件接口预览（限制在工作区内，最大 256KB，二进制不展开）。
+- **重置步骤**：弹窗可选「同时重置所有下游步骤」和「将根步骤 retry_count 归零」；可用于处理 `BLOCKED` 或上游返工。
+- **审批卡片**：任务 `WAITING_APPROVAL` 时显示拒绝/批准与备注输入框；批准会调用 `agent_flow.py resolve-approval`，并向原员工线程发送恢复指令（`freshContext: false`）后继续推进；拒绝会将运行中的步骤与任务置为 `BLOCKED`。
+- **开始/继续自动推进**：`RUNNING` 且无自动推进任务时可用；如果上次被停止或控制台重启导致某步骤仍为 `RUNNING`，再次开始会附着到该员工线程等待并读取回传，而不是重复 `start`。
+- **停止自动推进**：设置取消标志，当前等待周期（最多约 5 秒）结束后暂停，不中断正在执行的员工线程；状态保留，可稍后继续。
+- **执行历史与自动化日志**：结构化 `history`（PASS/FAIL/BLOCKED/RESET/SKIP）与实时 `console-events.jsonl` 日志。
+
+### 员工线程
+
+- 展示运行期注册表 `.agent-flow/employees.json` 中所有 `employee_id`：状态、角色规范、线程链接、最近任务/时间。
+- 首次任务自动创建真实或模拟线程；后续任务和同任务后续步骤复用同一线程；只有缺失/`retired`/线程不可用才会重建。
+- 表格中的线程链接来自 `t3_thread_launch` 返回的 Markdown 链接（`t3-thread://...`），在桌面 T3 Code 中可直接打开对应线程。
+
+### 连接设置
+
+- **工作区**：任意目录；保存时自动创建（如不存在）。「初始化示例角色」会把 `assets/roles/` 复制到 `<workspace>/.agents/roles/`，并补齐 `.agent-flow/templates/`、`.agent-flow/.gitignore`、`.agent-flow/employees.json`（不覆盖已有文件）。
+- **测试 T3 连接**：调用 `/api/t3/test`，显示 environmentId、currentThreadId、projectId、serverVersion、机器标签。
+- **Token 安全**：仅保存在服务端 `.data/config.json`（0600，已加入 `.gitignore`）；API 只返回是否已配置及来源；输入框留空保持原 Token，勾选清除可回退到环境变量。
+
+## API 摘要
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/health` | 服务健康、运行中的任务、公开配置 |
+| `GET/PUT` | `/api/config` | 读取/更新工作区、模式、MCP 连接、超时（Token 不回显） |
+| `POST` | `/api/t3/test` | 测试 T3 Code MCP 连接 |
+| `GET` | `/api/templates` | 内置计划模板与示例角色列表 |
+| `GET` | `/api/employees` | 读取并校验员工线程注册表 |
+| `POST` | `/api/workspace/bootstrap` | 初始化示例角色、模板、`.gitignore`、注册表（可传 `workspaceRoot`） |
+| `GET/POST` | `/api/tasks` | 任务摘要列表 / 创建任务（可 `autoRun`） |
+| `GET` | `/api/tasks/:id` | 任务详情：`task`、完整 `state`、`ready`、`events`、`running` |
+| `POST` | `/api/tasks/:id/run` | 启动/继续自动推进（复用已存在线程或附着到 RUNNING 步骤） |
+| `POST` | `/api/tasks/:id/stop` | 请求停止自动推进 |
+| `POST` | `/api/tasks/:id/approve` | `{decision:"approved"|"rejected", note}` 处理审批 |
+| `POST` | `/api/tasks/:id/reset` | `{step, resetDependents, resetRetries}` 重置步骤 |
+| `PUT` | `/api/tasks/:id/plan` | 替换计划（`plan --replace`，未变步骤保留进度） |
+| `GET` | `/api/file?path=...` | 只读预览工作区内文件（限制路径穿越，最大 256KB） |
+
+## 目录结构
+
+```text
+t3-agent-console/
+├── server.mjs                 # Node HTTP 服务 + REST API + 静态站点
+├── lib/
+│   ├── config.mjs             # 配置、环境变量回退、Token 脱敏
+│   ├── workspace.mjs          # 工作区/状态/注册表/事件工具与 bootstrap
+│   ├── engine.mjs             # 调用内置 Python 工作流引擎
+│   ├── t3-mcp-client.mjs      # 最小 MCP Streamable HTTP 客户端（JSON-RPC + SSE）
+│   ├── t3-bridge.mjs          # T3 Code 线程工具封装、Prompt 构造、四行协议解析
+│   ├── mock-bridge.mjs        # 本地演示模拟线程
+│   └── runner.mjs             # 自动推进器：ready → start → 派发/复用 → wait/read → finish
+├── engine/
+│   ├── agent_flow.py          # 通用多员工 DAG 工作流引擎（来自 t3-agent-flow）
+│   └── templates/             # STATE / EMPLOYEES / PLAN / HANDOFF 模板
+├── assets/roles/              # 示例角色规范（analyst / designer / implementer / backend-dev / frontend-dev / tester / reviewer）
+├── templates/plans.json       # 内置 2/3/4 员工模板
+├── public/                    # 原生 SPA（index.html / styles.css / app.js）
+├── tests/                     # Node 集成/单元测试 + 引擎 Python 测试
+├── docs/architecture.md       # 详细架构、时序、状态与扩展说明
+├── package.json
+└── LICENSE
+```
+
+## 测试与自检
+
+```bash
+npm test          # node --test + Python unittest（控制台 API、MCP/协议、配置脱敏、DAG/重试/审批/引擎）
+npm run check     # 所有 JS 文件语法检查 + Python 引擎编译检查
+```
+
+验证覆盖：
+
+- **Node 测试**：mock 模式下 4 员工 fan-out/fan-in 完整任务、产物落盘与预览、同线程跨任务复用、重置并重跑；3 步线性模板；员工 `BLOCKED` → 审批批准恢复 / 拒绝阻塞；无效任务 ID、非法 DAG、路径穿越防护；MCP 客户端/T3 Bridge（initialize、会话头、launch/send/wait/read、协议解析、401 错误、工具 isError）；配置优先级与 Token 不回显；MockBridge。
+- **Python 测试**：`engine/agent_flow.py` 的 DAG、环检测、step 重试耗尽、同员工并发限制、`plan --replace`、reset 级联、审批、SKIP/BLOCK、注册表校验（9 项）。
+- **真实联调**：在 T3 Code `0.1.17` 环境中通过 `POST /api/t3/test` 验证 MCP 连接，并用真实模式完成过一个只写交接文件的冒烟任务（`t3_thread_launch` → 员工线程回传 PASS → `STATE.json` 为 `DONE`）。
+
+## 安全与边界
+
+- **本机工具**：控制台默认监听 `127.0.0.1`，无内置用户系统；如需暴露到网络请放在反向代理/认证之后。
+- **Token**：仅保存于 `.data/config.json`（0600）或从环境变量读取，不返回浏览器、不写入日志。
+- **文件预览**：仅允许读取工作区根目录内的文件，路径穿越返回 403；最多读取 256KB；二进制文件只提示类型。
+- **运行期数据**：工作区的 `.agent-flow/employees.json`、`.agent-flow/<task_id>/` 由 `.agent-flow/.gitignore` 忽略；不要把任务日志/密钥提交到 Git。
+- **T3 Code 线程上下文**：MCP Token 通常对应当前 T3 Code 线程上下文，因此控制台会以该上下文创建 `delegatedFrom` 子线程；从目标项目的 T3 Code 线程启动控制台可获得正确项目上下文。
+- **子线程工作目录**：T3 Code 新线程可能拥有独立工作目录；Runner 在 Prompt 中传入绝对工作区路径，子线程若遇沙箱限制按平台提示授权（与 t3-agent-flow 的约定一致）。
+- **未修改 T3 Code 源码**：本工程选择通过官方 MCP 接口集成而非 fork T3 Code，降低升级成本；如果希望把控制台嵌入 T3 Code 桌面 UI，可将 `public/` 的视图和 `/api` 客户端移植为 T3 Code 内部插件/面板。
+- **不替代真实验证**：控制台负责编排与审批；员工步骤的实际质量仍取决于角色规范与验收标准。演示模拟模式的 PASS 不代表真实工作结果。
+
+## License
+
+[MIT](LICENSE)

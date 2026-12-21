@@ -1,0 +1,711 @@
+#!/usr/bin/env node
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { createConfigStore } from "./lib/config.mjs";
+import { createEngine, EngineError } from "./lib/engine.mjs";
+import { T3Bridge } from "./lib/t3-bridge.mjs";
+import { MockBridge } from "./lib/mock-bridge.mjs";
+import { createTaskRunner } from "./lib/runner.mjs";
+import {
+  CONSOLE_ROOT,
+  appendEvent,
+  bootstrapWorkspace,
+  ensureRegistryInitialized,
+  listTaskIds,
+  nowIso,
+  readEvents,
+  readJson,
+  registryPathOf,
+  relativeToWorkspace,
+  resolveInsideWorkspace,
+  saveRegistry,
+  summarizeState,
+  taskDirOf,
+  taskStatePath,
+  validateTaskId,
+  writeJsonAtomic,
+} from "./lib/workspace.mjs";
+
+const VERSION = "1.0.0";
+const PUBLIC_DIR = path.join(CONSOLE_ROOT, "public");
+const ASSETS_DIR = path.join(CONSOLE_ROOT, "assets");
+const TEMPLATES_FILE = path.join(CONSOLE_ROOT, "templates", "plans.json");
+
+class HttpError extends Error {
+  constructor(status, message, details) {
+    super(message);
+    this.name = "HttpError";
+    this.status = status;
+    this.details = details;
+  }
+}
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".md": "text/markdown; charset=utf-8",
+};
+
+function sendJson(res, status, data) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(body),
+    "Cache-Control": "no-store",
+  });
+  res.end(body);
+}
+
+function readBody(req, limit = 2 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > limit) {
+        reject(new HttpError(413, "请求体过大"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (!chunks.length) return resolve({});
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      } catch {
+        reject(new HttpError(400, "请求体不是合法 JSON"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function replaceTaskId(value, taskId) {
+  if (typeof value === "string") return value.split("<task_id>").join(taskId);
+  if (Array.isArray(value)) return value.map((v) => replaceTaskId(v, taskId));
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const [key, val] of Object.entries(value)) {
+      out[key] = key === "employees" ? val : replaceTaskId(val, taskId);
+    }
+    return out;
+  }
+  return value;
+}
+
+function autoTaskId() {
+  const d = new Date();
+  const pad = (n, len = 2) => String(n).padStart(len, "0");
+  const date = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`;
+  const time = `${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  return `${date}-task-${time}`;
+}
+
+export function createConsoleServer(options = {}) {
+  const configStore =
+    options.configStore ||
+    createConfigStore({ dataDir: options.dataDir, env: options.env || process.env });
+  const engine = options.engine || createEngine();
+  const mockBridge =
+    options.mockBridge || new MockBridge({ delayMs: options.mockDelayMs ?? 300 });
+  const t3BridgeFactory =
+    options.t3BridgeFactory ||
+    (({ endpoint, authorization, config }) =>
+      new T3Bridge({
+        endpoint,
+        authorization,
+        fetchImpl: options.fetchImpl,
+        projectId: config.projectId,
+        environmentId: config.environmentId,
+      }));
+  let cachedT3Bridge = null;
+  let cachedT3Key = "";
+
+  function invalidateBridgeCache() {
+    cachedT3Bridge = null;
+    cachedT3Key = "";
+  }
+
+  function getBridge(mode) {
+    if (mode === "mock") return mockBridge;
+    const config = configStore.load();
+    const conn = configStore.effectiveConnection(config);
+    if (!conn.configured) {
+      throw new HttpError(
+        400,
+        "T3 Code MCP 未配置：请从具备 T3 Code 环境变量的终端启动控制台，或在“连接设置”中填写 MCP Token",
+      );
+    }
+    const key = [conn.endpoint, conn.authorization, config.projectId, config.environmentId].join("|");
+    if (!cachedT3Bridge || cachedT3Key !== key) {
+      cachedT3Bridge = t3BridgeFactory({ ...conn, config });
+      cachedT3Key = key;
+    }
+    return cachedT3Bridge;
+  }
+
+  const runner = createTaskRunner({
+    engine,
+    getConfig: () => configStore.load(),
+    getBridge: (mode) => getBridge(mode),
+  });
+
+  function workspaceRoot() {
+    return configStore.load().workspaceRoot;
+  }
+
+  function requireTask(taskId) {
+    validateTaskId(taskId);
+    const root = workspaceRoot();
+    const statePath = taskStatePath(root, taskId);
+    if (!fs.existsSync(statePath)) throw new HttpError(404, `任务不存在: ${taskId}`);
+    return { root, taskDir: taskDirOf(root, taskId), statePath, state: readJson(statePath, "STATE.json") };
+  }
+
+  async function taskDetail(taskId) {
+    const { root, taskDir, state } = requireTask(taskId);
+    let status = null;
+    try {
+      status = await engine.status(root, taskDir);
+    } catch (error) {
+      status = {
+        ready: [],
+        warning: `状态引擎读取失败: ${error.message}`,
+      };
+    }
+    const summary = summarizeState(taskId, state);
+    return {
+      task: {
+        ...summary,
+        ready: status?.ready || [],
+        plan_employees: state.plan_employees || {},
+        last_error: state.last_error || null,
+      },
+      state,
+      ready: status?.ready || [],
+      events: readEvents(root, taskId, 250),
+      running: runner.isRunning(taskId),
+      workspaceRoot: root,
+      warning: status?.warning || null,
+    };
+  }
+
+  async function listTasks() {
+    const root = workspaceRoot();
+    const tasks = [];
+    for (const taskId of listTaskIds(root)) {
+      try {
+        const state = readJson(taskStatePath(root, taskId), "STATE.json");
+        tasks.push({ ...summarizeState(taskId, state), running: runner.isRunning(taskId) });
+      } catch {
+        // skip unreadable/broken task directories
+      }
+    }
+    tasks.sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
+    return tasks;
+  }
+
+  async function createTask(body) {
+    const config = configStore.load();
+    const root = config.workspaceRoot;
+    let taskId = body.taskId ? validateTaskId(String(body.taskId).trim()) : autoTaskId();
+    while (fs.existsSync(taskDirOf(root, taskId))) taskId = autoTaskId();
+    const request = String(body.request || "").trim();
+    if (!request) throw new HttpError(400, "需求描述不能为空");
+    if (!body.plan || typeof body.plan !== "object") throw new HttpError(400, "缺少计划 plan");
+    const maxRetries = body.maxRetries === undefined ? 3 : Number(body.maxRetries);
+    if (!Number.isInteger(maxRetries) || maxRetries < 0) {
+      throw new HttpError(400, "maxRetries 必须是非负整数");
+    }
+    const plan = replaceTaskId(body.plan, taskId);
+    const taskDir = taskDirOf(root, taskId);
+    fs.mkdirSync(taskDir, { recursive: true });
+    const planPath = path.join(taskDir, "plan.json");
+    writeJsonAtomic(planPath, plan);
+    try {
+      await engine.init(root, { taskDir, taskId, request, planPath, maxRetries });
+    } catch (error) {
+      fs.rmSync(taskDir, { recursive: true, force: true });
+      throw error;
+    }
+    appendEvent(root, taskId, "info", `任务已创建（${taskId}），计划包含 ${Array.isArray(plan.steps) ? plan.steps.length : 0} 个步骤`);
+    let warning = null;
+    let autoRunStarted = false;
+    if (body.autoRun) {
+      try {
+        if (config.mode === "t3") getBridge("t3");
+        runner.start(taskId);
+        autoRunStarted = true;
+      } catch (error) {
+        warning = error.message;
+        appendEvent(root, taskId, "warn", `自动启动跳过: ${error.message}`);
+      }
+    }
+    const detail = await taskDetail(taskId);
+    return { ...detail, autoRunStarted, warning: warning || detail.warning };
+  }
+
+  async function approveTask(taskId, body) {
+    const decision = body.decision;
+    if (decision !== "approved" && decision !== "rejected") {
+      throw new HttpError(400, "decision 必须是 approved 或 rejected");
+    }
+    const note = String(body.note || "").trim();
+    const { root, taskDir, state } = requireTask(taskId);
+    if (!state.approval?.pending) throw new HttpError(400, "当前没有待审批事项");
+    const approval = state.approval;
+    try {
+      await engine.resolveApproval(root, taskDir, { decision, note });
+    } catch (error) {
+      throw new HttpError(400, error.message);
+    }
+    appendEvent(
+      root,
+      taskId,
+      decision === "approved" ? "success" : "warn",
+      `审批已${decision === "approved" ? "批准" : "拒绝"}${approval.step ? `（步骤 ${approval.step}）` : ""}${note ? `：${note}` : ""}`,
+      { decision, note, stepId: approval.step || null },
+    );
+
+    if (decision === "rejected") {
+      const detail = await taskDetail(taskId);
+      return { ok: true, decision, resumed: false, task: detail.task, warning: null };
+    }
+
+    let resumed = false;
+    let warning = null;
+    const config = configStore.load();
+    const updated = readJson(taskStatePath(root, taskId), "STATE.json");
+    const step = approval.step
+      ? (updated.steps || []).find((s) => s.id === approval.step)
+      : null;
+    try {
+      if (step && step.status === "RUNNING") {
+        if (config.mode === "t3") getBridge("t3");
+        const bridge = getBridge(config.mode);
+        const registry = ensureRegistryInitialized(root);
+        const entry = registry.employees[step.employee];
+        const threadId = entry ? entry.threadId || entry.thread_id : null;
+        if (!entry || entry.status !== "active" || !threadId) {
+          throw new Error(`员工 ${step.employee} 没有可用的 active 线程，无法发送恢复指令`);
+        }
+        const message = [
+          `用户已批准审批请求（备注：${note || "同意继续"}）。`,
+          `请继续完成当前步骤 ${step.id}（task_id: ${taskId}），遵守你的角色规范与步骤输出/验收要求。`,
+          "结束时仍严格回复四行协议：STATUS / ARTIFACT / SUMMARY / NEXT_ACTION（总长度 ≤200 字）。",
+        ].join("\n");
+        await bridge.send({ threadId, message, freshContext: false });
+        entry.threadId = threadId;
+        entry.status = "active";
+        entry.last_used_at = nowIso();
+        entry.last_task_id = taskId;
+        saveRegistry(root, registry);
+        appendEvent(root, taskId, "info", `已向员工 ${step.employee} 发送审批通过后的恢复指令`, {
+          stepId: step.id,
+          threadId,
+        });
+      }
+      if (updated.status === "RUNNING") {
+        if (runner.isRunning(taskId)) await runner.waitForIdle(taskId);
+        runner.start(taskId);
+        resumed = true;
+      }
+    } catch (error) {
+      warning = `审批已批准，但自动恢复失败: ${error.message}`;
+      appendEvent(root, taskId, "error", warning, { stepId: step?.id || null });
+    }
+    const detail = await taskDetail(taskId);
+    return { ok: true, decision, resumed, task: detail.task, warning };
+  }
+
+  async function resetTask(taskId, body) {
+    const step = String(body.step || "").trim();
+    if (!step) throw new HttpError(400, "必须提供要重置的 step");
+    const { root, taskDir } = requireTask(taskId);
+    try {
+      const res = await engine.reset(root, taskDir, {
+        step,
+        resetDependents: Boolean(body.resetDependents),
+        resetRetries: Boolean(body.resetRetries),
+      });
+      appendEvent(
+        root,
+        taskId,
+        "warn",
+        `已重置步骤: ${(res.reset_steps || [step]).join(", ")}${body.resetRetries ? "（根步骤重试计数归零）" : ""}`,
+        {
+          stepId: step,
+          resetSteps: res.reset_steps || [step],
+          resetRetries: Boolean(body.resetRetries),
+        },
+      );
+    } catch (error) {
+      throw new HttpError(400, error.message);
+    }
+    return taskDetail(taskId);
+  }
+
+  async function replacePlan(taskId, body) {
+    if (!body.plan || typeof body.plan !== "object") throw new HttpError(400, "缺少计划 plan");
+    const { root, taskDir } = requireTask(taskId);
+    const plan = replaceTaskId(body.plan, taskId);
+    const planPath = path.join(taskDir, `plan.v${Date.now()}.json`);
+    writeJsonAtomic(planPath, plan);
+    try {
+      await engine.plan(root, taskDir, planPath, true);
+      appendEvent(root, taskId, "info", "计划已替换（未变化步骤保留进度）");
+    } catch (error) {
+      throw new HttpError(400, error.message);
+    }
+    return taskDetail(taskId);
+  }
+
+  function readFilePreview(workspaceRootValue, requestedPath) {
+    const abs = resolveInsideWorkspace(workspaceRootValue, requestedPath);
+    if (!fs.existsSync(abs)) throw new HttpError(404, `文件不存在: ${requestedPath}`);
+    const stat = fs.statSync(abs);
+    if (stat.isDirectory()) {
+      const entries = fs.readdirSync(abs, { withFileTypes: true }).slice(0, 200).map((e) => ({
+        name: e.name,
+        type: e.isDirectory() ? "directory" : "file",
+      }));
+      return {
+        path: relativeToWorkspace(workspaceRootValue, abs),
+        directory: true,
+        entries,
+        size: 0,
+        truncated: false,
+        content: "",
+      };
+    }
+    const maxBytes = 262144;
+    const truncated = stat.size > maxBytes;
+    const fd = fs.openSync(abs, "r");
+    try {
+      const buffer = Buffer.alloc(Math.min(stat.size, maxBytes));
+      fs.readSync(fd, buffer, 0, buffer.length, 0);
+      const binary = buffer.includes(0);
+      return {
+        path: relativeToWorkspace(workspaceRootValue, abs),
+        directory: false,
+        size: stat.size,
+        truncated,
+        binary,
+        content: binary ? "(二进制文件，无法预览)" : buffer.toString("utf8"),
+      };
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+
+  async function handleApi(req, res, url) {
+    const method = req.method || "GET";
+    const pathname = url.pathname;
+    const config = configStore.load();
+    const root = config.workspaceRoot;
+
+    if (method === "GET" && pathname === "/api/health") {
+      return sendJson(res, 200, {
+        ok: true,
+        name: "t3-agent-console",
+        version: VERSION,
+        time: nowIso(),
+        running: runner.listRunning(),
+        config: configStore.publicView(config),
+      });
+    }
+    if (method === "GET" && pathname === "/api/config") {
+      return sendJson(res, 200, configStore.publicView(config));
+    }
+    if (method === "PUT" && pathname === "/api/config") {
+      const body = await readBody(req);
+      if (body.workspaceRoot !== undefined) {
+        if (typeof body.workspaceRoot !== "string" || !body.workspaceRoot.trim()) {
+          throw new HttpError(400, "workspaceRoot 不能为空");
+        }
+        const target = path.resolve(body.workspaceRoot.trim());
+        if (fs.existsSync(target) && !fs.statSync(target).isDirectory()) {
+          throw new HttpError(400, "workspaceRoot 必须是目录");
+        }
+        fs.mkdirSync(target, { recursive: true });
+      }
+      configStore.save(body);
+      invalidateBridgeCache();
+      return sendJson(res, 200, configStore.publicView(configStore.load()));
+    }
+    if (method === "POST" && pathname === "/api/t3/test") {
+      const fresh = configStore.load();
+      const conn = configStore.effectiveConnection(fresh);
+      if (!conn.configured) {
+        throw new HttpError(400, "未配置 T3 Code MCP Token；请填写 Token 或从 T3 Code 环境启动控制台");
+      }
+      try {
+        const bridge = t3BridgeFactory({ ...conn, config: fresh });
+        const info = await bridge.testConnection();
+        return sendJson(res, 200, info);
+      } catch (error) {
+        throw new HttpError(502, `T3 Code 连接测试失败: ${error.message}`);
+      }
+    }
+    if (method === "GET" && pathname === "/api/templates") {
+      const data = readJson(TEMPLATES_FILE, "内置模板");
+      const roles = fs.existsSync(path.join(ASSETS_DIR, "roles"))
+        ? fs.readdirSync(path.join(ASSETS_DIR, "roles")).filter((f) => f.endsWith(".md"))
+        : [];
+      return sendJson(res, 200, { ...data, roles });
+    }
+    if (method === "GET" && pathname === "/api/employees") {
+      const regPath = registryPathOf(root);
+      if (!fs.existsSync(regPath)) {
+        return sendJson(res, 200, {
+          initialized: false,
+          workspaceRoot: root,
+          registryPath: ".agent-flow/employees.json",
+          employees: [],
+          validation: { valid: true, errors: [] },
+        });
+      }
+      let registry;
+      try {
+        registry = readJson(regPath, "员工线程注册表");
+      } catch (error) {
+        return sendJson(res, 200, {
+          initialized: true,
+          workspaceRoot: root,
+          registryPath: ".agent-flow/employees.json",
+          employees: [],
+          validation: { valid: false, errors: [error.message] },
+        });
+      }
+      let validation = { valid: true, errors: [] };
+      try {
+        validation = await engine.checkRegistry(root, regPath);
+      } catch (error) {
+        validation = { valid: false, errors: [error.message] };
+      }
+      const employees = Object.entries(registry.employees || {}).map(([employeeId, raw]) => {
+        const entry = raw && typeof raw === "object" ? raw : {};
+        return {
+          employee_id: employeeId,
+          role: entry.role || employeeId,
+          role_file: entry.role_file || "",
+          threadId: entry.threadId || entry.thread_id || null,
+          link: entry.link || null,
+          status: entry.status || "uninitialized",
+          created_at: entry.created_at || null,
+          last_used_at: entry.last_used_at || null,
+          last_task_id: entry.last_task_id || null,
+        };
+      });
+      return sendJson(res, 200, {
+        initialized: true,
+        workspaceRoot: root,
+        registryPath: ".agent-flow/employees.json",
+        updated_at: registry.updated_at || null,
+        employees,
+        validation: { valid: Boolean(validation.valid), errors: validation.errors || [] },
+      });
+    }
+    if (method === "POST" && pathname === "/api/workspace/bootstrap") {
+      const body = await readBody(req);
+      let targetRoot = root;
+      if (typeof body.workspaceRoot === "string" && body.workspaceRoot.trim()) {
+        targetRoot = path.resolve(body.workspaceRoot.trim());
+        if (fs.existsSync(targetRoot) && !fs.statSync(targetRoot).isDirectory()) {
+          throw new HttpError(400, "workspaceRoot 必须是目录");
+        }
+      }
+      const result = bootstrapWorkspace(targetRoot);
+      return sendJson(res, 200, { ok: true, ...result });
+    }
+    if (method === "GET" && pathname === "/api/tasks") {
+      return sendJson(res, 200, { workspaceRoot: root, tasks: await listTasks() });
+    }
+    if (method === "POST" && pathname === "/api/tasks") {
+      const body = await readBody(req);
+      try {
+        const detail = await createTask(body);
+        return sendJson(res, 201, detail);
+      } catch (error) {
+        if (error instanceof EngineError) throw new HttpError(400, error.message);
+        throw error;
+      }
+    }
+    if (method === "GET" && pathname === "/api/file") {
+      const target = url.searchParams.get("path") || "";
+      const preview = readFilePreview(root, target);
+      return sendJson(res, 200, preview);
+    }
+
+    const taskMatch = pathname.match(/^\/api\/tasks\/([^/]+)(?:\/(run|stop|approve|reset|plan|events))?$/);
+    if (taskMatch) {
+      const taskId = decodeURIComponent(taskMatch[1]);
+      const action = taskMatch[2] || "";
+      validateTaskId(taskId);
+      if (method === "GET" && !action) {
+        return sendJson(res, 200, await taskDetail(taskId));
+      }
+      if (method === "GET" && action === "events") {
+        const { root } = requireTask(taskId);
+        return sendJson(res, 200, { events: readEvents(root, taskId, 250) });
+      }
+      if (method === "POST" && action === "run") {
+        requireTask(taskId);
+        const fresh = configStore.load();
+        if (fresh.mode === "t3") getBridge("t3");
+        const started = runner.start(taskId);
+        return sendJson(res, 200, { ok: true, ...started, running: true });
+      }
+      if (method === "POST" && action === "stop") {
+        requireTask(taskId);
+        const stopped = runner.stop(taskId);
+        return sendJson(res, 200, { ok: true, stopped, running: runner.isRunning(taskId) });
+      }
+      if (method === "POST" && action === "approve") {
+        const body = await readBody(req);
+        const result = await approveTask(taskId, body);
+        return sendJson(res, 200, result);
+      }
+      if (method === "POST" && action === "reset") {
+        const body = await readBody(req);
+        const detail = await resetTask(taskId, body);
+        return sendJson(res, 200, detail);
+      }
+      if (method === "PUT" && action === "plan") {
+        const body = await readBody(req);
+        const detail = await replacePlan(taskId, body);
+        return sendJson(res, 200, detail);
+      }
+      throw new HttpError(405, `不支持的请求: ${method} ${pathname}`);
+    }
+    throw new HttpError(404, `API 不存在: ${method} ${pathname}`);
+  }
+
+  function serveStatic(req, res, url) {
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      res.writeHead(405, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Method Not Allowed");
+      return;
+    }
+    let relPath = decodeURIComponent(url.pathname);
+    if (relPath === "/") relPath = "/index.html";
+    const requested = path.resolve(PUBLIC_DIR, `.${relPath}`);
+    let filePath = requested;
+    if (!filePath.startsWith(PUBLIC_DIR + path.sep) && filePath !== PUBLIC_DIR) {
+      res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Forbidden");
+      return;
+    }
+    if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+      // SPA fallback for hash routes or unknown non-API paths
+      filePath = path.join(PUBLIC_DIR, "index.html");
+    }
+    if (!fs.existsSync(filePath)) {
+      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Not Found");
+      return;
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    const data = fs.readFileSync(filePath);
+    res.writeHead(200, {
+      "Content-Type": MIME[ext] || "application/octet-stream",
+      "Content-Length": data.length,
+      "Cache-Control": "no-cache",
+    });
+    res.end(req.method === "HEAD" ? undefined : data);
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url || "/", "http://localhost");
+    try {
+      if (url.pathname.startsWith("/api/")) {
+        await handleApi(req, res, url);
+      } else {
+        serveStatic(req, res, url);
+      }
+    } catch (error) {
+      if (res.headersSent) {
+        res.end();
+        return;
+      }
+      let status = 500;
+      let message = error.message || "服务器内部错误";
+      if (error instanceof HttpError) status = error.status;
+      else if (error instanceof EngineError) status = 400;
+      else if (error.code === "ENOENT_FILE") status = 404;
+      else if (error.code === "OUTSIDE_WORKSPACE") status = 403;
+      else if (Number.isInteger(error.status)) status = error.status;
+      if (status >= 500) console.error("[console] error:", error);
+      sendJson(res, status, {
+        error: message,
+        ...(error.details ? { details: error.details } : {}),
+      });
+    }
+  });
+
+  return {
+    server,
+    configStore,
+    engine,
+    runner,
+    mockBridge,
+    getBridge,
+    invalidateBridgeCache,
+    listen(port = 4173, host = "127.0.0.1") {
+      return new Promise((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(port, host, () => resolve(server.address()));
+      });
+    },
+    close() {
+      return new Promise((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      });
+    },
+  };
+}
+
+const isMain =
+  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMain) {
+  const port = Number(process.env.PORT || 4173);
+  const host = process.env.HOST || "127.0.0.1";
+  const app = createConsoleServer();
+  app
+    .listen(port, host)
+    .then(() => {
+      const config = app.configStore.publicView();
+      console.log(`\n  T3 Agent Console v${VERSION}`);
+      console.log(`  ➜ 本地地址:   http://${host === "0.0.0.0" ? "localhost" : host}:${port}`);
+      console.log(`  ➜ 工作区:     ${config.workspaceRoot}`);
+      console.log(`  ➜ 执行模式:   ${config.mode === "mock" ? "本地演示模拟 (mock)" : "T3 Code 真实线程 (t3)"}`);
+      console.log(
+        `  ➜ T3 MCP:     ${config.t3.configured ? `已配置（${config.t3.tokenSource}）` : "未配置（可在界面设置或从 T3 Code 环境启动）"}`,
+      );
+      if (config.mode === "t3" && !config.t3.configured) {
+        console.log("     提示：未检测到 T3 Code MCP Token，可在控制台设置中切换演示模式或填写 Token。\n");
+      } else {
+        console.log("");
+      }
+    })
+    .catch((error) => {
+      console.error(`启动失败: ${error.message}`);
+      process.exit(1);
+    });
+  const shutdown = () => {
+    app.close().finally(() => process.exit(0));
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}
+
+export { HttpError };

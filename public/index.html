@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>T3 Agent Console · 多员工协作中控台</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%236366f1'/%3E%3Cpath d='M18 22h28M18 32h18M18 42h28' stroke='white' stroke-width='5' stroke-linecap='round'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" width="22" height="22" fill="none">
+              <path d="M7 9h18M7 16h11M7 23h18" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
+              <circle cx="24" cy="16" r="2.5" fill="currentColor" />
+            </svg>
+          </div>
+          <div>
+            <div class="brand-title">Agent Flow</div>
+            <div class="brand-sub">T3 Code 中控台</div>
+          </div>
+        </div>
+
+        <nav class="nav" id="nav" aria-label="主导航">
+          <a class="nav-item" href="#/dashboard" data-route="dashboard">
+            <span class="nav-icon" data-icon="dashboard"></span>
+            <span>协作总览</span>
+          </a>
+          <a class="nav-item" href="#/tasks" data-route="tasks">
+            <span class="nav-icon" data-icon="tasks"></span>
+            <span>任务列表</span>
+            <span class="nav-badge" id="nav-running-badge" hidden></span>
+          </a>
+          <a class="nav-item" href="#/new" data-route="new">
+            <span class="nav-icon" data-icon="plus"></span>
+            <span>新建任务</span>
+          </a>
+          <a class="nav-item" href="#/employees" data-route="employees">
+            <span class="nav-icon" data-icon="users"></span>
+            <span>员工线程</span>
+          </a>
+          <a class="nav-item" href="#/settings" data-route="settings">
+            <span class="nav-icon" data-icon="settings"></span>
+            <span>连接设置</span>
+          </a>
+        </nav>
+
+        <div class="sidebar-foot">
+          <div class="conn-card" id="sidebar-conn">
+            <div class="conn-row">
+              <span class="status-dot" id="conn-dot"></span>
+              <span class="conn-label" id="conn-label">正在检查连接…</span>
+            </div>
+            <div class="conn-workspace" id="conn-workspace">—</div>
+          </div>
+          <div class="sidebar-meta">
+            <span>v1.0.0</span>
+            <span>基于 T3 Code 线程</span>
+          </div>
+        </div>
+      </aside>
+
+      <div class="main">
+        <header class="topbar">
+          <div class="breadcrumb" id="breadcrumb">
+            <span class="crumb-muted">中控台</span>
+            <span class="crumb-sep">/</span>
+            <span class="crumb-current">协作总览</span>
+          </div>
+          <div class="topbar-actions">
+            <button class="btn ghost" id="refresh-btn" type="button" title="刷新当前页面数据">
+              <span data-icon="refresh"></span>
+              <span class="hide-sm">刷新</span>
+            </button>
+            <a class="btn primary" href="#/new" id="new-task-btn">
+              <span data-icon="plus"></span>
+              <span>新建任务</span>
+            </a>
+          </div>
+        </header>
+        <main class="view" id="view" tabindex="-1"></main>
+      </div>
+    </div>
+
+    <div class="toast-root" id="toast-root" aria-live="polite"></div>
+    <div class="modal-root hidden" id="modal-root" role="dialog" aria-modal="true"></div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

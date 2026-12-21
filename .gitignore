@@ -1,0 +1,19 @@
+# Runtime config & secrets
+.data/
+.env
+.env.*
+!.env.example
+
+# Dependencies / caches
+node_modules/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Logs and OS/editor noise
+*.log
+.DS_Store
+*.swp
+*~
+.idea/
+.vscode/

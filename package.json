@@ -1,0 +1,15 @@
+{
+  "name": "t3-agent-console",
+  "version": "1.0.0",
+  "description": "User-friendly web console for the T3 Code multi-employee workflow: reusable employee threads, DAG orchestration, approvals, artifact viewer and live run logs.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test tests/*.test.mjs && python3 -m unittest discover -s tests -p 'test_*.py' -v",
+    "check": "node --check server.mjs && node --check public/app.js && node --check lib/config.mjs && node --check lib/engine.mjs && node --check lib/mock-bridge.mjs && node --check lib/runner.mjs && node --check lib/t3-bridge.mjs && node --check lib/t3-mcp-client.mjs && node --check lib/workspace.mjs && python3 -c \"compile(open('engine/agent_flow.py', encoding='utf-8').read(), 'engine/agent_flow.py', 'exec')\""
+  }
+}

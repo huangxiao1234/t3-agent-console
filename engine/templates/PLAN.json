@@ -1,0 +1,11 @@
+{
+  "description": "<可选：计划说明。依赖关系与员工分配完全由编排器决定，可按需定义 1..N 个员工与任意无环 DAG>",
+  "employees": {
+    "<employee_id>": {
+      "name": "<员工显示名>",
+      "role_file": "<角色规范文件路径，例如 .agents/<employee_id>.md>",
+      "description": "<可选：该员工的能力/职责摘要>"
+    }
+  },
+  "steps": []
+}
