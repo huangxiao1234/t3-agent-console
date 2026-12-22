@@ -74,7 +74,7 @@ flowchart TB
 | `lib/t3-mcp-client.mjs` | MCP 初始化（`initialize` + `notifications/initialized`）、`mcp-session-id`、JSON/SSE 响应解析、`tools/call`、会话过期重试 |
 | `lib/t3-bridge.mjs` | T3 线程操作封装、`buildStepPrompt`、`parseProtocol` 四行协议解析、最新 assistant 消息提取 |
 | `lib/mock-bridge.mjs` | 演示模式：模拟可复用线程、等待延迟、四行 PASS 回传 |
-| `lib/runner.mjs` | 自动推进状态机：读状态、ready、start、解析/创建线程、派发、wait/read、产物校验、finish/审批/阻塞 |
+| `lib/runner.mjs` | 自动推进状态机：并发派发不同员工的 ready 步骤（同员工串行），引擎/注册表写互斥，wait/read、产物校验、finish/审批/阻塞 |
 | `engine/agent_flow.py` | 来自 `t3-agent-flow` 的通用确定性引擎，见其 CLI 文档 |
 | `public/app.js` | 原生 SPA：hash 路由、轮询、模板/计划构建器、DAG、任务详情、审批、重置、设置 |
 | `assets/roles/*.md` | 示例角色规范，可一键复制到工作区 `.agents/roles/` |
@@ -185,7 +185,9 @@ sequenceDiagram
   - 跨任务（新任务第一次使用该员工）→ `true`，隔离上一任务上下文；
   - 同任务后续步骤 / 重试 / 审批恢复 → `false`，保留任务上下文。
 - Runner 不因为 `t3_thread_wait` 超时或回传格式错误重建线程；只有 `t3_thread_send` 明确抛错且当前流程按异常阻塞后，由用户修复/重试。
-- 同一任务内不同员工顺序执行（Runner 每次取 ready 第一个步骤）；DAG 中无依赖的多个 ready 步骤会在后续轮次依次执行。若需要并发执行，可扩展 Runner 按 employee 分组并发，但同一员工线程不得并发（引擎 `start` 已限制）。
+- 同一任务内，**不同员工的 ready 步骤可并行派发**：Runner 每轮取出全部 ready 步骤，按 employee 去重（同一员工线程仍串行，引擎 `start` 也会拒绝同员工并发），并发执行 `launch/send → wait/read → finish` 的等待与回传流程；不同员工线程同时处于运行中，fan-in 步骤会等其全部依赖 PASS 后才就绪。
+- 并发安全：Runner 用每任务互斥队列串行化所有 Python 引擎状态写操作（`ready/start/finish/reset/block/request-approval`），用全局注册表锁串行化 `employees.json` 的读-改-写，避免多 worker 同时写导致丢更新。
+- 失败/审批语义：任一员工返回 `BLOCKED` 时不再派发新步骤，等在途步骤完成并记账后统一进入 `WAITING_APPROVAL`；任一 worker 抛错或等待超时会停止派发、尽力置任务 `BLOCKED` 并退出（在途步骤按停止语义保留原状态，可稍后恢复）。
 
 ### 4.2 步骤派发失败
 
@@ -236,5 +238,5 @@ sequenceDiagram
 - **单机单实例**：`.data/config.json` 与任务目录是本地文件；多实例同时控制同一工作区需自行加锁。Runner 的任务并发只在单进程内用 `jobs` Map 去重。
 - **MCP 上下文**：Token 绑定当前 T3 Code 线程上下文（`currentThreadId`/`projectId` 自动发现）；如果从非 T3 环境启动，需要在设置里填写 Token 与可选 projectId/environmentId。
 - **浏览器自动化 UI 未做 E2E 截图测试**：前端逻辑以语法检查 + API 集成测试 + 真实浏览器手工路径为主；后续可加 Playwright E2E。
-- **并发步骤**：Runner 当前顺序执行 ready 步骤；可扩展为不同员工并行 dispatch，但需处理多线程等待与同一 `STATE.json` 的顺序写入。
+- **并发步骤**：Runner 已支持不同员工并行派发 ready 步骤，同一员工线程保持串行；引擎状态写与注册表写由 Runner 侧互斥串行化。高并发下需注意 T3 Code 线程配额/模型速率，以及外部资源（如真机）需在 DAG 中用依赖链或队列显式串行化。
 - **内嵌 T3 面板**：若需要原生 T3 Code 侧边栏集成，可将 `public/` 视图接入 T3 前端并直接调用 `t3_thread_*` 工具，保留本仓库服务端作为独立控制台方案。

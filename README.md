@@ -5,7 +5,7 @@
 - **真实 T3 Code 集成**：通过 T3 Code 官方 MCP 端点调用 `t3_thread_launch` / `t3_thread_send` / `t3_thread_wait` / `t3_thread_read` / `t3_environment_read` / `t3_thread_list` 等工具。
 - **零外部依赖**：Node.js 18+（仅标准库）+ Python 3.9+（内置工作流引擎）+ 原生前端；无需数据库、构建工具或 npm install。
 - **不 fork T3 Code**：作为独立 sidecar 控制台接入已安装的 T3 Code，升级 T3 Code 不冲突；也内置「本地演示模拟」模式，无需 T3 环境即可体验完整界面和工作流。
-- **通用多员工协作**：支持 1..N 个员工、任意无环依赖 DAG、可复用线程注册表、每步独立重试预算、审批透传与 `BLOCKED` 熔断。
+- **通用多员工协作**：支持 1..N 个员工、任意无环依赖 DAG、可复用线程注册表、每步独立重试预算、审批透传与 `BLOCKED` 熔断；**不同员工的 ready 步骤并行执行**（同一员工线程串行），fan-in 汇总自动等待全部依赖完成。
 
 ## 功能一览
 

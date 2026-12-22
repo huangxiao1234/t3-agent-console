@@ -108,7 +108,11 @@ test("mock mode: N-employee DAG task completes, persists artifacts and reuses th
     assert.ok(fs.existsSync(path.join(h.workspace, ".agents/roles/tester.md")));
 
     const templates = await requestJson(base, "/api/templates");
-    assert.deepEqual(templates.templates.map((t) => t.id), ["two-step", "three-step", "four-parallel"]);
+    assert.deepEqual(templates.templates.map((t) => t.id), [
+      "two-step",
+      "three-step",
+      "four-parallel",
+    ]);
     assert.ok(templates.roles.includes("implementer.md"));
 
     const created = await createTask(base, {
@@ -378,6 +382,203 @@ test("mock mode: employee BLOCKED pauses for approval; approve resumes and rejec
     assert.match(blocked.task.last_error, /approval rejected/);
     const blockedRun = await fetch(`${base}/api/tasks/20260101-reject/run`, { method: "POST" });
     assert.ok(blockedRun.ok);
+  } finally {
+    await h.app.close();
+    fs.rmSync(h.tmp, { recursive: true, force: true });
+  }
+});
+
+class ConcurrencyBridge extends MockBridge {
+  constructor(options = {}) {
+    super({ delayMs: options.delayMs ?? 80 });
+    this.threadInfo = new Map();
+    this.activeThreads = new Set();
+    this.activeByEmployee = new Map();
+    this.maxConcurrent = 0;
+    this.maxConcurrentByEmployee = new Map();
+  }
+
+  track(threadId, message) {
+    const stepId = (String(message || "").match(/^- step_id:\s*(.+)$/m) || [])[1] || "?";
+    const employee = (String(message || "").match(/^你是员工\s+([^（(\s]+)/m) || [])[1] || threadId;
+    this.threadInfo.set(threadId, { stepId: stepId.trim(), employee });
+  }
+
+  async launch(args) {
+    const res = await super.launch(args);
+    this.track(res.threadId, args.message);
+    return res;
+  }
+
+  async send(args) {
+    const res = await super.send(args);
+    this.track(args.threadId, args.message);
+    return res;
+  }
+
+  async wait(args) {
+    const info = this.threadInfo.get(args.threadId) || { employee: args.threadId };
+    this.activeThreads.add(args.threadId);
+    this.maxConcurrent = Math.max(this.maxConcurrent, this.activeThreads.size);
+    const empCount = (this.activeByEmployee.get(info.employee) || 0) + 1;
+    this.activeByEmployee.set(info.employee, empCount);
+    this.maxConcurrentByEmployee.set(
+      info.employee,
+      Math.max(this.maxConcurrentByEmployee.get(info.employee) || 0, empCount),
+    );
+    try {
+      return await super.wait(args);
+    } finally {
+      this.activeThreads.delete(args.threadId);
+      this.activeByEmployee.set(info.employee, Math.max(0, empCount - 1));
+    }
+  }
+}
+
+test("mock mode: different employees run in parallel and fan-in waits for all", async () => {
+  // Python engine calls are serialized and spawn a process per call (~tens of ms);
+  // with a 350ms mock delay all six workers are guaranteed to overlap.
+  const bridge = new ConcurrencyBridge({ delayMs: 350 });
+  const h = makeHarness({ mockBridge: bridge });
+  const address = await h.app.listen(0, "127.0.0.1");
+  const base = `http://127.0.0.1:${address.port}`;
+  try {
+    await requestJson(base, "/api/workspace/bootstrap", { method: "POST" });
+    const dims = Array.from({ length: 6 }, (_, i) => `dim${i + 1}`);
+    const employees = {};
+    for (const id of dims) employees[id] = { name: id, role_file: ".agents/roles/analyst.md" };
+    employees.reviewer = { name: "评审员", role_file: ".agents/roles/reviewer.md" };
+    const steps = dims.map((id) => ({
+      id: `s-${id}`,
+      title: `分析 ${id}`,
+      employee: id,
+      depends_on: [],
+      instructions: `分析 ${id}`,
+      inputs: [],
+      outputs: [`.agent-flow/<task_id>/handoffs/${id}.md`],
+      acceptance: ["handoff exists"],
+      max_retries: 1,
+    }));
+    steps.push({
+      id: "summary",
+      title: "汇总",
+      employee: "reviewer",
+      depends_on: dims.map((id) => `s-${id}`),
+      instructions: "汇总所有维度",
+      inputs: [],
+      outputs: [".agent-flow/<task_id>/handoffs/summary.md"],
+      acceptance: ["summary exists"],
+      max_retries: 1,
+    });
+    await requestJson(base, "/api/tasks", {
+      method: "POST",
+      body: {
+        taskId: "20260101-parallel-employees",
+        request: "六维度并行分析后汇总",
+        plan: { employees, steps },
+        autoRun: true,
+      },
+      expectStatus: 201,
+    });
+    const detail = await waitFor(
+      async () => {
+        const d = await requestJson(base, "/api/tasks/20260101-parallel-employees");
+        return d.task.status === "DONE" && !d.running ? d : null;
+      },
+      { label: "parallel task DONE", timeout: 10000 },
+    );
+    assert.equal(detail.task.progress, 100);
+    assert.equal(bridge.maxConcurrent, 6, "all six dimension analysts must overlap");
+    for (const id of dims) {
+      assert.equal(bridge.maxConcurrentByEmployee.get(id), 1);
+    }
+    for (const step of detail.state.steps) {
+      assert.equal(step.status, "PASS", step.id);
+      assert.equal(step.attempt, 1, step.id);
+      for (const artifact of step.artifacts) {
+        assert.ok(fs.existsSync(path.join(h.workspace, artifact)), artifact);
+      }
+    }
+    assert.equal(detail.state.steps.at(-1).id, "summary");
+    assert.equal(detail.state.steps.at(-1).status, "PASS");
+    const emp = await requestJson(base, "/api/employees");
+    assert.equal(emp.validation.valid, true);
+    assert.equal(emp.employees.length, dims.length + 1);
+  } finally {
+    await h.app.close();
+    fs.rmSync(h.tmp, { recursive: true, force: true });
+  }
+});
+
+test("mock mode: ready steps for the same employee remain serialized", async () => {
+  const bridge = new ConcurrencyBridge({ delayMs: 90 });
+  const h = makeHarness({ mockBridge: bridge });
+  const address = await h.app.listen(0, "127.0.0.1");
+  const base = `http://127.0.0.1:${address.port}`;
+  try {
+    await requestJson(base, "/api/workspace/bootstrap", { method: "POST" });
+    const plan = {
+      employees: {
+        a: { name: "员工A", role_file: ".agents/roles/analyst.md" },
+        b: { name: "员工B", role_file: ".agents/roles/implementer.md" },
+      },
+      steps: [
+        {
+          id: "a1",
+          title: "A1",
+          employee: "a",
+          depends_on: [],
+          outputs: [".agent-flow/<task_id>/handoffs/a1.md"],
+          max_retries: 1,
+        },
+        {
+          id: "a2",
+          title: "A2",
+          employee: "a",
+          depends_on: [],
+          outputs: [".agent-flow/<task_id>/handoffs/a2.md"],
+          max_retries: 1,
+        },
+        {
+          id: "b1",
+          title: "B1",
+          employee: "b",
+          depends_on: [],
+          outputs: [".agent-flow/<task_id>/handoffs/b1.md"],
+          max_retries: 1,
+        },
+      ],
+    };
+    await requestJson(base, "/api/tasks", {
+      method: "POST",
+      body: {
+        taskId: "20260101-same-employee",
+        request: "同员工串行、不同员工并行",
+        plan,
+        autoRun: true,
+      },
+      expectStatus: 201,
+    });
+    const detail = await waitFor(
+      async () => {
+        const d = await requestJson(base, "/api/tasks/20260101-same-employee");
+        return d.task.status === "DONE" && !d.running ? d : null;
+      },
+      { label: "same-employee task DONE", timeout: 10000 },
+    );
+    assert.equal(detail.state.steps.every((s) => s.status === "PASS"), true);
+    assert.equal(bridge.maxConcurrentByEmployee.get("a"), 1, "same employee must not run in parallel");
+    assert.ok(bridge.maxConcurrent >= 2, "different employees should overlap");
+    const starts = detail.events
+      .filter((e) => e.message.startsWith("开始步骤 a"))
+      .map((e) => e.message.match(/开始步骤 (a\d)/)?.[1]);
+    assert.deepEqual(starts, ["a1", "a2"]);
+    const emp = await requestJson(base, "/api/employees");
+    const a = emp.employees.find((e) => e.employee_id === "a");
+    const b = emp.employees.find((e) => e.employee_id === "b");
+    assert.equal(a.status, "active");
+    assert.equal(b.status, "active");
+    assert.ok(a.threadId && b.threadId && a.threadId !== b.threadId);
   } finally {
     await h.app.close();
     fs.rmSync(h.tmp, { recursive: true, force: true });
