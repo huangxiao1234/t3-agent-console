@@ -391,6 +391,9 @@ test("mock mode: employee BLOCKED pauses for approval; approve resumes and rejec
 class ConcurrencyBridge extends MockBridge {
   constructor(options = {}) {
     super({ delayMs: options.delayMs ?? 80 });
+    this.barrier = options.barrier || null;
+    this.barrierWaiters = [];
+    this.barrierReleased = false;
     this.threadInfo = new Map();
     this.activeThreads = new Set();
     this.activeByEmployee = new Map();
@@ -416,6 +419,29 @@ class ConcurrencyBridge extends MockBridge {
     return res;
   }
 
+  async waitAtBarrier(info) {
+    const barrier = this.barrier;
+    if (!barrier || this.barrierReleased) return;
+    const stepId = String(info.stepId || "");
+    const match =
+      (Array.isArray(barrier.stepIds) && barrier.stepIds.includes(stepId)) ||
+      (typeof barrier.prefix === "string" && stepId.startsWith(barrier.prefix));
+    if (!match) return;
+    await new Promise((resolve) => {
+      this.barrierWaiters.push(resolve);
+      if (this.barrierWaiters.length >= (barrier.count || 2)) {
+        this.barrierReleased = true;
+        for (const release of this.barrierWaiters.splice(0)) release();
+      } else {
+        const timer = setTimeout(() => {
+          this.barrierReleased = true;
+          for (const release of this.barrierWaiters.splice(0)) release();
+        }, barrier.timeoutMs || 20000);
+        if (timer.unref) timer.unref();
+      }
+    });
+  }
+
   async wait(args) {
     const info = this.threadInfo.get(args.threadId) || { employee: args.threadId };
     this.activeThreads.add(args.threadId);
@@ -427,6 +453,7 @@ class ConcurrencyBridge extends MockBridge {
       Math.max(this.maxConcurrentByEmployee.get(info.employee) || 0, empCount),
     );
     try {
+      await this.waitAtBarrier(info);
       return await super.wait(args);
     } finally {
       this.activeThreads.delete(args.threadId);
@@ -436,9 +463,12 @@ class ConcurrencyBridge extends MockBridge {
 }
 
 test("mock mode: different employees run in parallel and fan-in waits for all", async () => {
-  // Python engine calls are serialized and spawn a process per call (~tens of ms);
-  // with a 350ms mock delay all six workers are guaranteed to overlap.
-  const bridge = new ConcurrencyBridge({ delayMs: 350 });
+  // Use a deterministic barrier so all six workers overlap without depending on
+  // Python engine startup timing on slower CI runners.
+  const bridge = new ConcurrencyBridge({
+    delayMs: 5,
+    barrier: { prefix: "s-dim", count: 6 },
+  });
   const h = makeHarness({ mockBridge: bridge });
   const address = await h.app.listen(0, "127.0.0.1");
   const base = `http://127.0.0.1:${address.port}`;
@@ -485,7 +515,7 @@ test("mock mode: different employees run in parallel and fan-in waits for all", 
         const d = await requestJson(base, "/api/tasks/20260101-parallel-employees");
         return d.task.status === "DONE" && !d.running ? d : null;
       },
-      { label: "parallel task DONE", timeout: 10000 },
+      { label: "parallel task DONE", timeout: 20000 },
     );
     assert.equal(detail.task.progress, 100);
     assert.equal(bridge.maxConcurrent, 6, "all six dimension analysts must overlap");
@@ -511,7 +541,10 @@ test("mock mode: different employees run in parallel and fan-in waits for all", 
 });
 
 test("mock mode: ready steps for the same employee remain serialized", async () => {
-  const bridge = new ConcurrencyBridge({ delayMs: 90 });
+  const bridge = new ConcurrencyBridge({
+    delayMs: 40,
+    barrier: { stepIds: ["a1", "b1"], count: 2 },
+  });
   const h = makeHarness({ mockBridge: bridge });
   const address = await h.app.listen(0, "127.0.0.1");
   const base = `http://127.0.0.1:${address.port}`;
