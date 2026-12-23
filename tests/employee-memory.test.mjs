@@ -21,12 +21,12 @@ import { createTaskRunner } from "../lib/runner.mjs";
 import { taskDirOf, taskStatePath } from "../lib/workspace.mjs";
 
 function writeKnowledgeEntry(root, id, meta, summary) {
-  const dir = path.join(root, "knowledge", "ios", "entries");
+  const dir = path.join(root, "knowledge", "demo", "entries");
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${id}.md`);
   fs.writeFileSync(
     file,
-    `<!-- ios-knowledge-meta\n${JSON.stringify({ id, ...meta }, null, 2)}\n-->\n# ${meta.title}\n\n## 结论摘要\n\n${summary}\n\n---\n> 来源：${meta.source_file || "-"}\n`,
+    `<!-- knowledge-meta\n${JSON.stringify({ id, ...meta }, null, 2)}\n-->\n# ${meta.title}\n\n## 结论摘要\n\n${summary}\n\n---\n> 来源：${meta.source_file || "-"}\n`,
     "utf8",
   );
   return file;
@@ -41,11 +41,11 @@ test("employee memory: inbox experience card, fallback summary, dedupe and promp
       inbox,
       [
         "## 新事实",
-        "- 事实 A：vm.swapusage.total 是压缩 swap 容量",
+        "- 事实 A：示例指标 X 表示压缩容量",
         "## 新方法或命令",
-        "- 先跑 zlimit status 再 zprint",
+        "- 先做只读状态检查再运行采集命令",
         "## 踩坑或反例",
-        "- 不要把 stored/occupied 当压缩比",
+        "- 不要把两个不同口径的字段相除当比例",
         "## 可复用产物",
         "- .agent-flow/task-1/reports/a.md",
       ].join("\n"),
@@ -70,8 +70,8 @@ test("employee memory: inbox experience card, fallback summary, dedupe and promp
     });
     assert.match(mem.memory, /事实 A/);
     assert.match(mem.memory, /测试任务/);
-    assert.match(mem.playbook, /zlimit status/);
-    assert.match(mem.playbook, /不要把 stored\/occupied/);
+    assert.match(mem.playbook, /只读状态检查/);
+    assert.match(mem.playbook, /不要把两个不同口径/);
     assert.match(mem.taskIndex, /task-1 \/ step-a/);
 
     const second = recordEmployeeExperience(tmp, "analyst", {
@@ -118,54 +118,54 @@ test("knowledge top-k retrieval returns relevant summaries and respects char cap
       tmp,
       "e1",
       {
-        title: "iOS swaptotal 压缩三层口径",
-        employee: "ios-mem-swaptotal",
+        title: "演示知识：压缩口径",
+        employee: "researcher-a",
         task_id: "t1",
         step_id: "s1",
-        tags: ["swap", "compressor"],
+        tags: ["metric", "compressor"],
         created_at: "2026-12-23T11:00:00Z",
         source_file: ".agent-flow/t1/r1.md",
       },
-      "iOS vm.swapusage 与压缩器三层口径，swaptotal 看 total。",
+      "演示知识条目：压缩/换出指标三层口径说明。",
     );
     writeKnowledgeEntry(
       tmp,
       "e2",
       {
-        title: "iOS tmpfs 不存在",
-        employee: "ios-mem-tmpfs",
+        title: "演示知识：文件系统",
+        employee: "researcher-b",
         task_id: "t2",
         step_id: "s2",
-        tags: ["tmpfs", "apfs"],
+        tags: ["filesystem", "apfs"],
         created_at: "2026-12-23T10:00:00Z",
         source_file: ".agent-flow/t2/r2.md",
       },
-      "iOS 没有 tmpfs；/tmp 走 APFS 文件页。",
+      "演示知识条目：系统没有内存文件系统，临时目录走磁盘文件系统页。",
     );
     writeKnowledgeEntry(
       tmp,
       "e3",
       {
-        title: "zprint reserved 语义",
-        employee: "ios-mem-zprint-reserved",
+        title: "演示知识：保留计数",
+        employee: "researcher-c",
         task_id: "t3",
         step_id: "s3",
-        tags: ["zprint", "reserved"],
+        tags: ["counter", "reserved"],
         created_at: "2026-12-23T12:00:00Z",
         source_file: ".agent-flow/t3/r3.md",
       },
-      "VM_KERN_COUNT_RESERVED 是启动期 wired 保留。",
+      "演示知识条目：保留计数是启动期 wired 保留。",
     );
 
-    const swap = searchKnowledge(tmp, "swaptotal 压缩器 三层口径", { limit: 2, maxChars: 500 });
-    assert.equal(swap.entries[0].id, "e1");
-    assert.match(swap.text, /共享知识检索/);
-    assert.match(swap.text, /e1/);
-    assert.ok(swap.text.length <= 501);
-    assert.doesNotMatch(swap.text, /tmpfs 不存在/);
+    const metricResult = searchKnowledge(tmp, "压缩器 三层口径", { limit: 2, maxChars: 500 });
+    assert.equal(metricResult.entries[0].id, "e1");
+    assert.match(metricResult.text, /共享知识检索/);
+    assert.match(metricResult.text, /e1/);
+    assert.ok(metricResult.text.length <= 501);
+    assert.doesNotMatch(metricResult.text, /演示知识：文件系统/);
 
-    const tmpfs = searchKnowledge(tmp, "tmpfs APFS", { limit: 1 });
-    assert.equal(tmpfs.entries[0].id, "e2");
+    const fsKnowledge = searchKnowledge(tmp, "文件系统 磁盘", { limit: 1 });
+    assert.equal(fsKnowledge.entries[0].id, "e2");
     const none = searchKnowledge(tmp, "zzzz-not-found", { limit: 3 });
     assert.equal(none.text, "");
   } finally {
@@ -181,10 +181,10 @@ test("seed employee memory from knowledge is idempotent", () => {
       "s1",
       {
         title: "已有条目",
-        employee: "ios-mem-swaptotal",
+        employee: "researcher-a",
         task_id: "t1",
         step_id: "step1",
-        tags: ["swap"],
+        tags: ["metric"],
         created_at: "2026-12-23T11:00:00Z",
         source_file: ".agent-flow/t1/r1.md",
       },
@@ -193,7 +193,7 @@ test("seed employee memory from knowledge is idempotent", () => {
     const first = seedEmployeeMemoryFromKnowledge(tmp);
     assert.equal(first.length, 1);
     assert.equal(first[0].skipped, false);
-    const mem = readEmployeeMemory(tmp, "ios-mem-swaptotal", {
+    const mem = readEmployeeMemory(tmp, "researcher-a", {
       maxPlaybookChars: 9999,
       maxMemoryChars: 9999,
       maxTaskIndexChars: 9999,
@@ -231,7 +231,7 @@ test("context policy resolution + prompt injection fields", () => {
 
   const checkpoint = formatTaskCheckpoint(
     {
-      request: "研究 iOS 内存",
+      request: "研究演示内存",
       steps: [
         { id: "s1", employee: "a", status: "PASS", summary: "步骤一完成", artifacts: ["a.md"] },
         { id: "s2", employee: "a", status: "PENDING", title: "步骤二", inputs: ["a.md"], outputs: ["b.md"] },
@@ -245,7 +245,7 @@ test("context policy resolution + prompt injection fields", () => {
   const prompt = buildStepPrompt({
     taskId: "t",
     workspaceRoot: "/tmp/workspace",
-    state: { request: "iOS 内存研究" },
+    state: { request: "演示内存研究" },
     step: {
       id: "s2",
       title: "步骤二",
@@ -270,7 +270,7 @@ test("context policy resolution + prompt injection fields", () => {
   assert.match(prompt, /任务 Checkpoint/);
   assert.match(prompt, /experience|inbox|可选经验沉淀/);
   assert.match(prompt, /只读当前步骤必要文件/);
-  assert.doesNotMatch(prompt, /开始前先读 `knowledge\/ios\/INDEX\.md`/, "injected top-k should replace full-index hint");
+  assert.doesNotMatch(prompt, /共享知识库: 工作区存在/, "injected top-k should replace full-index hint");
 });
 
 test("runner: fresh/checkpoint context modes inject memory + knowledge and record experience on PASS", async () => {
@@ -283,11 +283,11 @@ test("runner: fresh/checkpoint context modes inject memory + knowledge and recor
       root,
       "k1",
       {
-        title: "iOS 内存研究已知知识",
+        title: "演示内存研究已知知识",
         employee: "other",
         task_id: "old",
         step_id: "old",
-        tags: ["ios", "memory"],
+        tags: ["demo", "memory"],
         created_at: "2026-12-23T10:00:00Z",
         source_file: ".agent-flow/old/r.md",
       },
@@ -301,10 +301,10 @@ test("runner: fresh/checkpoint context modes inject memory + knowledge and recor
       steps: [
         {
           id: "s1",
-          title: "iOS 内存研究第一步",
+          title: "演示内存研究第一步",
           employee: "analyst",
           depends_on: [],
-          instructions: "调研 iOS 内存",
+          instructions: "调研演示内存",
           inputs: [],
           outputs: [".agent-flow/mem-task/out/s1.md"],
           acceptance: ["s1 done"],
@@ -313,7 +313,7 @@ test("runner: fresh/checkpoint context modes inject memory + knowledge and recor
         },
         {
           id: "s2",
-          title: "iOS 内存研究第二步",
+          title: "演示内存研究第二步",
           employee: "analyst",
           depends_on: ["s1"],
           instructions: "继续补充",
@@ -328,7 +328,7 @@ test("runner: fresh/checkpoint context modes inject memory + knowledge and recor
     const planPath = path.join(taskDir, "plan.json");
     fs.writeFileSync(planPath, JSON.stringify(plan, null, 2), "utf8");
     const engine = createEngine();
-    await engine.init(root, { taskDir, taskId, request: "iOS 内存研究测试知识", planPath, maxRetries: 1 });
+    await engine.init(root, { taskDir, taskId, request: "演示内存研究测试知识", planPath, maxRetries: 1 });
 
     class RecordingBridge extends MockBridge {
       constructor(options) {

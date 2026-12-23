@@ -85,8 +85,8 @@ Console 仓库只维护基础框架和默认资产；用户/研究团队新增�
 | --- | --- | --- |
 | 基础角色 7 个（analyst/backend-dev/designer/frontend-dev/implementer/reviewer/tester） | 仓库 `assets/roles/` | console 仓库（bootstrap 复制到工作区 `.agents/roles/`） |
 | 内置模板 3 个（two-step / three-step / four-parallel） | 仓库 `templates/plans.json` | console 仓库 |
-| 自定义角色（如 iOS/内容团队） | 工作区 `.agents/roles/` | 用户/研究仓库 |
-| 自定义模板（如 iOS 10 维/why-small/content-team） | 工作区 `.agents/templates/plans.json` | 用户/研究仓库 |
+| 自定义角色（项目/团队角色规范） | 工作区 `.agents/roles/` | 用户/研究仓库 |
+| 自定义模板（项目/团队自定义 DAG） | 工作区 `.agents/templates/plans.json` | 用户/研究仓库 |
 | 共享知识库 | 工作区 `knowledge/` | 用户/研究仓库 |
 | 员工经验包 | 工作区 `.agents/employees/<id>/` | 工作区运行时/可备份到研究仓库 |
 | 任务状态与产物 | 工作区 `.agent-flow/<task_id>/` | 运行时 |
