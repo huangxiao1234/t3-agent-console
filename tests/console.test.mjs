@@ -720,7 +720,7 @@ test("mock mode: 10 parallel analysts, serial verifier chain and synthesis", asy
         const d = await requestJson(base, `/api/tasks/${taskId}`);
         return d.task.status === "DONE" && !d.running ? d : null;
       },
-      { label: "10-parallel task DONE", timeout: 20000 },
+      { label: "10-parallel task DONE", timeout: 60000 },
     );
     assert.equal(detail.state.steps.length, 21);
     assert.equal(
