@@ -17,3 +17,12 @@ __pycache__/
 *~
 .idea/
 .vscode/
+
+# Workspace runtime data / custom roles, templates, research assets
+# (kept in the user's workspace and/or the private research repo, not here)
+.agent-flow/
+.agents/
+knowledge/
+scripts/ios-knowledge.mjs
+tests/ios-knowledge.test.mjs
+docs/content-team.md

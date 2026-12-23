@@ -107,13 +107,37 @@ test("mock mode: N-employee DAG task completes, persists artifacts and reuses th
     assert.ok(boot.created.some((p) => p.includes("roles/analyst.md")));
     assert.ok(fs.existsSync(path.join(h.workspace, ".agents/roles/tester.md")));
 
+    // Workspace custom templates/roles are merged without touching the tracked
+    // built-in templates/plans.json or assets/roles/.
+    fs.mkdirSync(path.join(h.workspace, ".agents/templates"), { recursive: true });
+    fs.writeFileSync(
+      path.join(h.workspace, ".agents/templates/plans.json"),
+      JSON.stringify({
+        templates: [
+          {
+            id: "custom-demo",
+            name: "自定义模板",
+            description: "工作区自定义模板测试",
+            plan: {
+              employees: { a: { name: "A", role_file: ".agents/roles/analyst.md" } },
+              steps: [{ id: "s1", title: "步骤1", employee: "a", depends_on: [], outputs: [] }],
+            },
+          },
+        ],
+      }),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(h.workspace, ".agents/roles/custom-role.md"), "# custom\n", "utf8");
     const templates = await requestJson(base, "/api/templates");
     assert.deepEqual(templates.templates.map((t) => t.id), [
       "two-step",
       "three-step",
       "four-parallel",
+      "custom-demo",
     ]);
+    assert.deepEqual(templates.custom_templates, ["custom-demo"]);
     assert.ok(templates.roles.includes("implementer.md"));
+    assert.ok(templates.roles.includes("custom-role.md"));
 
     const created = await createTask(base, {
       taskId: "20260101-parallel",
@@ -394,10 +418,13 @@ class ConcurrencyBridge extends MockBridge {
     this.barrier = options.barrier || null;
     this.barrierWaiters = [];
     this.barrierReleased = false;
+    this.delayForStep = options.delayForStep || null;
     this.threadInfo = new Map();
     this.activeThreads = new Set();
+    this.activeStepIds = new Set();
     this.activeByEmployee = new Map();
     this.maxConcurrent = 0;
+    this.maxConcurrentAnalysis = 0;
     this.maxConcurrentByEmployee = new Map();
   }
 
@@ -443,9 +470,12 @@ class ConcurrencyBridge extends MockBridge {
   }
 
   async wait(args) {
-    const info = this.threadInfo.get(args.threadId) || { employee: args.threadId };
+    const info = this.threadInfo.get(args.threadId) || { employee: args.threadId, stepId: args.threadId };
     this.activeThreads.add(args.threadId);
+    this.activeStepIds.add(info.stepId);
     this.maxConcurrent = Math.max(this.maxConcurrent, this.activeThreads.size);
+    const analysisCount = [...this.activeStepIds].filter((id) => String(id).startsWith("analysis-")).length;
+    this.maxConcurrentAnalysis = Math.max(this.maxConcurrentAnalysis, analysisCount);
     const empCount = (this.activeByEmployee.get(info.employee) || 0) + 1;
     this.activeByEmployee.set(info.employee, empCount);
     this.maxConcurrentByEmployee.set(
@@ -454,9 +484,12 @@ class ConcurrencyBridge extends MockBridge {
     );
     try {
       await this.waitAtBarrier(info);
+      const extra = this.delayForStep ? Number(this.delayForStep(info) || 0) : 0;
+      if (extra > 0) await sleep(extra);
       return await super.wait(args);
     } finally {
       this.activeThreads.delete(args.threadId);
+      this.activeStepIds.delete(info.stepId);
       this.activeByEmployee.set(info.employee, Math.max(0, empCount - 1));
     }
   }
@@ -612,6 +645,105 @@ test("mock mode: ready steps for the same employee remain serialized", async () 
     assert.equal(a.status, "active");
     assert.equal(b.status, "active");
     assert.ok(a.threadId && b.threadId && a.threadId !== b.threadId);
+  } finally {
+    await h.app.close();
+    fs.rmSync(h.tmp, { recursive: true, force: true });
+  }
+});
+
+test("mock mode: 10 parallel analysts, serial verifier chain and synthesis", async () => {
+  const bridge = new ConcurrencyBridge({
+    delayMs: 5,
+    delayForStep: (info) => (String(info.stepId || "").startsWith("analysis-") ? 700 : 0),
+  });
+  const h = makeHarness({ mockBridge: bridge });
+  const address = await h.app.listen(0, "127.0.0.1");
+  const base = `http://127.0.0.1:${address.port}`;
+  try {
+    await requestJson(base, "/api/workspace/bootstrap", { method: "POST" });
+    const taskId = "20260101-10p";
+    const employeeIds = Array.from({ length: 10 }, (_, i) => `a${i + 1}`);
+    const employees = {};
+    for (const id of employeeIds) employees[id] = { name: id, role_file: ".agents/roles/analyst.md" };
+    employees.verifier = { name: "验证员", role_file: ".agents/roles/tester.md" };
+    employees.reviewer = { name: "评审员", role_file: ".agents/roles/reviewer.md" };
+    const steps = [];
+    for (let i = 1; i <= 10; i += 1) {
+      const n = String(i).padStart(2, "0");
+      steps.push({
+        id: `analysis-${n}`,
+        title: `分析 ${n}`,
+        employee: `a${i}`,
+        depends_on: [],
+        instructions: `分析 ${n}`,
+        inputs: [],
+        outputs: [`.agent-flow/${taskId}/handoffs/analysis-${n}.md`],
+        acceptance: ["analysis exists"],
+        max_retries: 1,
+      });
+    }
+    for (let i = 1; i <= 10; i += 1) {
+      const n = String(i).padStart(2, "0");
+      steps.push({
+        id: `verify-${n}`,
+        title: `验证 ${n}`,
+        employee: "verifier",
+        depends_on: [`analysis-${n}`, ...(i > 1 ? [`verify-${String(i - 1).padStart(2, "0")}`] : [])],
+        instructions: `验证 ${n}`,
+        inputs: [],
+        outputs: [`.agent-flow/${taskId}/verification/${n}.md`],
+        acceptance: ["verify exists"],
+        max_retries: 1,
+      });
+    }
+    steps.push({
+      id: "synthesis",
+      title: "汇总",
+      employee: "reviewer",
+      depends_on: Array.from({ length: 10 }, (_, i) => `verify-${String(i + 1).padStart(2, "0")}`),
+      instructions: "汇总",
+      inputs: [],
+      outputs: [`.agent-flow/${taskId}/FINAL-REPORT.md`],
+      acceptance: ["final exists"],
+      max_retries: 1,
+    });
+    const plan = { description: "generic 10 parallel + serial verification", employees, steps };
+    const created = await requestJson(base, "/api/tasks", {
+      method: "POST",
+      body: { taskId, request: "并行分析 + 串行验证 + 汇总", maxRetries: 2, plan, autoRun: true },
+      expectStatus: 201,
+    });
+    assert.equal(created.autoRunStarted, true);
+    assert.equal(created.task.status, "RUNNING");
+    const detail = await waitFor(
+      async () => {
+        const d = await requestJson(base, `/api/tasks/${taskId}`);
+        return d.task.status === "DONE" && !d.running ? d : null;
+      },
+      { label: "10-parallel task DONE", timeout: 20000 },
+    );
+    assert.equal(detail.state.steps.length, 21);
+    assert.equal(
+      detail.state.steps.every((s) => s.status === "PASS" && s.attempt === 1),
+      true,
+      detail.state.steps.filter((s) => s.status !== "PASS" || s.attempt !== 1).map((s) => `${s.id}:${s.status}:${s.attempt}`).join(","),
+    );
+    assert.equal(bridge.maxConcurrentAnalysis, 10, "all ten analysts must overlap");
+    assert.equal(bridge.maxConcurrentByEmployee.get("verifier"), 1, "verifier steps must be serial");
+    assert.equal(bridge.maxConcurrentByEmployee.get("reviewer"), 1);
+    const verifyStarts = detail.events
+      .filter((e) => e.message.startsWith("开始步骤 verify-"))
+      .map((e) => (e.message.match(/^开始步骤 (verify-[^(（]+)/) || [])[1]?.trim());
+    assert.deepEqual(
+      verifyStarts,
+      Array.from({ length: 10 }, (_, i) => `verify-${String(i + 1).padStart(2, "0")}`),
+    );
+    assert.ok(fs.existsSync(path.join(h.workspace, `.agent-flow/${taskId}/FINAL-REPORT.md`)));
+    assert.ok(fs.existsSync(path.join(h.workspace, `.agent-flow/${taskId}/handoffs/analysis-01.md`)));
+    assert.ok(fs.existsSync(path.join(h.workspace, `.agent-flow/${taskId}/verification/10.md`)));
+    const emp = await requestJson(base, "/api/employees");
+    assert.equal(emp.validation.valid, true);
+    assert.equal(emp.employees.length, 12);
   } finally {
     await h.app.close();
     fs.rmSync(h.tmp, { recursive: true, force: true });

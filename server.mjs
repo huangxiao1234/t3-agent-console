@@ -8,6 +8,7 @@ import { createEngine, EngineError } from "./lib/engine.mjs";
 import { T3Bridge } from "./lib/t3-bridge.mjs";
 import { MockBridge } from "./lib/mock-bridge.mjs";
 import { createTaskRunner } from "./lib/runner.mjs";
+import { listRoleFiles, loadTemplates } from "./lib/templates.mjs";
 import {
   CONSOLE_ROOT,
   appendEvent,
@@ -30,8 +31,6 @@ import {
 
 const VERSION = "1.0.0";
 const PUBLIC_DIR = path.join(CONSOLE_ROOT, "public");
-const ASSETS_DIR = path.join(CONSOLE_ROOT, "assets");
-const TEMPLATES_FILE = path.join(CONSOLE_ROOT, "templates", "plans.json");
 
 class HttpError extends Error {
   constructor(status, message, details) {
@@ -456,10 +455,8 @@ export function createConsoleServer(options = {}) {
       }
     }
     if (method === "GET" && pathname === "/api/templates") {
-      const data = readJson(TEMPLATES_FILE, "内置模板");
-      const roles = fs.existsSync(path.join(ASSETS_DIR, "roles"))
-        ? fs.readdirSync(path.join(ASSETS_DIR, "roles")).filter((f) => f.endsWith(".md"))
-        : [];
+      const data = loadTemplates(root);
+      const roles = listRoleFiles(root);
       return sendJson(res, 200, { ...data, roles });
     }
     if (method === "GET" && pathname === "/api/employees") {

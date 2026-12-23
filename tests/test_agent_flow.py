@@ -423,6 +423,32 @@ class AgentFlowCliTests(unittest.TestCase):
         self.assertEqual(state["history"][-1]["result"], "BLOCKED")
         self.assertEqual(run_cli("validate", "--task-dir", self.task_dir).returncode, 0)
 
+    def test_context_policy_field(self):
+        plan = {
+            "steps": [
+                {
+                    "id": "a",
+                    "employee": "dev",
+                    "depends_on": [],
+                    "context_policy": "checkpoint",
+                },
+                {"id": "b", "employee": "dev", "depends_on": ["a"]},
+            ]
+        }
+        out = self.init_task(plan)
+        self.assertEqual(out["task_status"], "RUNNING")
+        state = self.state()
+        self.assertEqual(state["steps"][0]["context_policy"], "checkpoint")
+        self.assertEqual(state["steps"][1]["context_policy"], "auto")
+
+        bad = {"steps": [{"id": "x", "employee": "dev", "context_policy": "weird"}]}
+        plan_path = write_json(self.tmp / "bad-plan.json", bad)
+        proc = run_cli(
+            "plan", "--task-dir", self.task_dir, "--plan", plan_path, "--replace", "--json"
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("context_policy", proc.stderr)
+
     def test_registry_validation(self):
         template = ROOT / "engine" / "templates" / "EMPLOYEES.json"
         proc = run_cli("check-registry", "--registry", template, "--json")

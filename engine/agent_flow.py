@@ -42,7 +42,9 @@ PLAN_STEP_KEYS = {
     "outputs",
     "acceptance",
     "max_retries",
+    "context_policy",
 }
+CONTEXT_POLICIES = {"auto", "resume", "fresh", "checkpoint"}
 
 
 class FlowError(Exception):
@@ -141,6 +143,7 @@ def _new_step_state(spec: Dict[str, Any], default_max_retries: int) -> Dict[str,
         "outputs": list(spec["outputs"]),
         "acceptance": list(spec["acceptance"]),
         "max_retries": max_retries,
+        "context_policy": spec.get("context_policy", "auto"),
         "status": "PENDING",
         "attempt": 0,
         "retry_count": 0,
@@ -217,6 +220,11 @@ def normalize_plan(plan_data: Any, default_max_retries: int) -> List[Dict[str, A
         effective_retries = (
             default_max_retries if max_retries is None else max_retries
         )
+        context_policy = raw.get("context_policy", "auto")
+        if not isinstance(context_policy, str) or context_policy not in CONTEXT_POLICIES:
+            raise FlowError(
+                f"{where}.context_policy 必须是 {', '.join(sorted(CONTEXT_POLICIES))} 之一"
+            )
 
         normalized.append(
             {
@@ -229,6 +237,7 @@ def normalize_plan(plan_data: Any, default_max_retries: int) -> List[Dict[str, A
                 "outputs": outputs,
                 "acceptance": acceptance,
                 "max_retries": effective_retries,
+                "context_policy": context_policy,
             }
         )
 

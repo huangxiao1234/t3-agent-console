@@ -6,6 +6,7 @@
 - **零外部依赖**：Node.js 18+（仅标准库）+ Python 3.9+（内置工作流引擎）+ 原生前端；无需数据库、构建工具或 npm install。
 - **不 fork T3 Code**：作为独立 sidecar 控制台接入已安装的 T3 Code，升级 T3 Code 不冲突；也内置「本地演示模拟」模式，无需 T3 环境即可体验完整界面和工作流。
 - **通用多员工协作**：支持 1..N 个员工、任意无环依赖 DAG、可复用线程注册表、每步独立重试预算、审批透传与 `BLOCKED` 熔断；**不同员工的 ready 步骤并行执行**（同一员工线程串行），fan-in 汇总自动等待全部依赖完成。
+- **上下文治理与员工长期经验**：每步可选 `context_policy`（`auto` / `resume` / `fresh` / `checkpoint`）；员工经验沉淀到 `.agents/employees/<id>/{playbook,memory,task-index}.md`，新任务自动注入压缩经验包 + 共享知识库 Top-k 摘要，避免把全部历史对话塞入上下文；任务 PASS 后自动记录经验并支持可选经验卡 inbox。
 
 ## 功能一览
 
@@ -19,6 +20,7 @@
 | **连接设置** | 工作区目录、执行模式（T3 真实线程 / 本地演示模拟）、MCP Endpoint/Token、projectId/environmentId、等待超时；测试 T3 连接；Token 仅存本机 `.data/config.json`（0600）且不回显 |
 | **真实集成** | 自动读取 `T3_ACP_MCP_ENDPOINT` / `T3_ACP_MCP_AUTHORIZATION`（或 `T3_MCP_TOKEN`）；从 T3 Code 环境启动即可零配置连接 |
 | **演示模式** | `mock` 桥模拟可复用线程与四行回传，自动生成占位产物，不调用真实 T3 线程，适合离线体验/测试 |
+| **上下文与经验** | 每步 `context_policy`：`auto`（同任务续跑 resume、新任务 fresh+经验）、`resume`、`fresh`、`checkpoint`；自动注入员工 playbook/memory/task-index 与 `knowledge/*` Top-k 摘要；PASS 后自动追加经验、支持 `.agents/employees/<id>/inbox/<task>--<step>.md` 经验卡；CLI `node scripts/employee-memory.mjs {list,show,search,preview,add,seed,knowledge}` |
 
 ## 架构
 
@@ -41,14 +43,41 @@ flowchart LR
 2. 自动推进器循环读取状态：检查 `WAITING_APPROVAL` / `BLOCKED` / `DONE`；取 `PENDING` 且依赖全部 `PASS`/`SKIPPED` 的 ready 步骤；调用 `agent_flow.py start`。
 3. 解析目标员工线程：
    - 无记录 / `uninitialized` / 空 `threadId` / `retired` → 调用 `t3_thread_launch` 创建并登记到 `.agent-flow/employees.json`；
-   - `active` → 调用 `t3_thread_send` 复用；新任务 `freshContext: true`，同任务后续步骤/重试/追问 `freshContext: false`。
-4. 发送自包含 Prompt（角色规范、任务/步骤、输入、输出、验收标准、允许写入边界、失败摘要），随后循环 `t3_thread_wait` 等待并用 `t3_thread_read` 读取最终 assistant 消息。
+   - `active` → 调用 `t3_thread_send` 复用；新任务默认 `freshContext: true`（并注入员工长期经验包 + 知识库 Top-k 摘要），同任务后续步骤默认 `freshContext: false`；步骤可用 `context_policy` 覆盖为 `resume` / `fresh` / `checkpoint`（checkpoint 重置历史并注入框架压缩的任务状态摘要）。
+4. 发送自包含 Prompt（角色规范、任务/步骤、输入、输出、验收标准、允许写入边界、失败摘要、压缩后的经验/知识/checkpoint、可选经验卡 inbox 路径），随后循环 `t3_thread_wait` 等待并用 `t3_thread_read` 读取最终 assistant 消息。
 5. 解析严格四行协议 `STATUS / ARTIFACT / SUMMARY / NEXT_ACTION`，校验声明的输出文件存在；调用 `agent_flow.py finish` 记录 `PASS` / `FAIL` / `SKIPPED`：
    - `FAIL` 预算内自动 `retry_count += 1` 并回到 `PENDING`，同一线程带失败摘要重试；耗尽 → `BLOCKED`；
    - 员工 `BLOCKED` → 标记 `WAITING_APPROVAL`，界面出现审批卡片；批准后向同一线程发送恢复指令并继续等待，拒绝则 `BLOCKED`。
-6. 全部步骤完成 → `DONE`；每一步与每次回传都写入历史与 `console-events.jsonl`，界面实时刷新。
+6. 全部步骤完成 → `DONE`；每一步与每次回传都写入历史与 `console-events.jsonl`，界面实时刷新。每个步骤 `PASS` 后 Runner 自动把摘要/产物写入该员工 `.agents/employees/<id>/{memory,task-index}.md`（若员工在 inbox 写了经验卡则吸收进 `playbook.md` 并归档）。
+
+### 上下文治理与员工长期经验（控制 token 的关键）
+
+- 新任务默认使用 `fresh + experience`：不携带旧对话全历史，而是注入：
+  - `role_file` 角色规范（稳定前缀）；
+  - `.agents/employees/<employee_id>/` 的经验包（playbook 方法/踩坑、memory 长期事实、task-index 最近任务索引，带字符上限与尾部保留）；
+  - `knowledge/*/entries/` 按任务关键词检索出的 Top-k 摘要（不是整库 `INDEX.md`）；
+  - 本步骤输入/输出/验收标准。
+- 同一任务内续跑默认 `resume` 保留线程上下文；长串行链可把步骤设为 `"context_policy": "checkpoint"`，用框架自动生成的压缩 checkpoint 重置线程历史但保留前序步骤摘要/产物路径。
+- 员工可选在结束前写入 `.agents/employees/<id>/inbox/<task_id>--<step_id>.md`（小标题：`## 新事实`/`## 新方法或命令`/`## 踩坑或反例`/`## 可复用产物`），Runner 会在 PASS 后将其归档并追加到 playbook/memory；即使不写也会自动记录摘要和产物路径。
+- 历史知识种子化：`node scripts/employee-memory.mjs seed` 可从共享知识库为现有员工生成初始经验包；`show`/`search`/`preview` 用于查看与调试注入内容。
 
 更详细的设计说明见 [docs/architecture.md](docs/architecture.md)。
+
+### 内置资产 vs 工作区自定义资产（解耦）
+
+Console 仓库只维护基础框架和默认资产；用户/研究团队新增的角色、模板、知识和员工经验留在**工作区**，不修改仓库 tracked 文件，后续升级 console 不会与用户资产冲突：
+
+| 资产 | 位置 | 归属 |
+| --- | --- | --- |
+| 基础角色 7 个（analyst/backend-dev/designer/frontend-dev/implementer/reviewer/tester） | 仓库 `assets/roles/` | console 仓库（bootstrap 复制到工作区 `.agents/roles/`） |
+| 内置模板 3 个（two-step / three-step / four-parallel） | 仓库 `templates/plans.json` | console 仓库 |
+| 自定义角色（如 iOS/内容团队） | 工作区 `.agents/roles/` | 用户/研究仓库 |
+| 自定义模板（如 iOS 10 维/why-small/content-team） | 工作区 `.agents/templates/plans.json` | 用户/研究仓库 |
+| 共享知识库 | 工作区 `knowledge/` | 用户/研究仓库 |
+| 员工经验包 | 工作区 `.agents/employees/<id>/` | 工作区运行时/可备份到研究仓库 |
+| 任务状态与产物 | 工作区 `.agent-flow/<task_id>/` | 运行时 |
+
+`GET /api/templates` 会合并仓库内置模板与工作区 `.agents/templates/plans.json`（同名自定义模板覆盖内置），角色列表合并内置与 `.agents/roles/`；上述工作区目录/研究脚本/研究测试已加入 `.gitignore`，不会在 console 仓库产生未跟踪改动。研究资产统一归档在私有仓 `ios-memory-research`。
 
 ## 快速开始
 

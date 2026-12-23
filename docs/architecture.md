@@ -72,13 +72,17 @@ flowchart TB
 | `lib/workspace.mjs` | 任务/注册表路径与原子写入、`bootstrapWorkspace`、事件日志 `console-events.jsonl`、安全路径解析 |
 | `lib/engine.mjs` | 以工作区为 cwd 调用 `python3 engine/agent_flow.py ... --json`，封装 init/plan/ready/start/finish/reset/block/approval/validate |
 | `lib/t3-mcp-client.mjs` | MCP 初始化（`initialize` + `notifications/initialized`）、`mcp-session-id`、JSON/SSE 响应解析、`tools/call`、会话过期重试 |
-| `lib/t3-bridge.mjs` | T3 线程操作封装、`buildStepPrompt`、`parseProtocol` 四行协议解析、最新 assistant 消息提取 |
+| `lib/t3-bridge.mjs` | T3 线程操作封装、`buildStepPrompt`（含经验包/知识 Top-k/checkpoint/经验卡 inbox 注入）、`parseProtocol` 四行协议解析、最新 assistant 消息提取 |
+| `lib/employee-memory.mjs` | 员工长期经验包（`.agents/employees/<id>/{playbook,memory,task-index}.md`）：读/尾部截断/注入、PASS 后自动记录、inbox 经验卡解析归档、从共享知识库种子化 |
+| `lib/knowledge-context.mjs` | 共享知识库条目解析、关键词 Top-k 检索与摘要注入（替代整库读取） |
+| `lib/context-policy.mjs` | 步骤上下文策略解析：`auto` / `resume` / `fresh` / `checkpoint`，决定 `freshContext` 与注入内容 |
 | `lib/mock-bridge.mjs` | 演示模式：模拟可复用线程、等待延迟、四行 PASS 回传 |
-| `lib/runner.mjs` | 自动推进状态机：并发派发不同员工的 ready 步骤（同员工串行），引擎/注册表写互斥，wait/read、产物校验、finish/审批/阻塞 |
+| `lib/runner.mjs` | 自动推进状态机：并发派发不同员工的 ready 步骤（同员工串行），引擎/注册表写互斥，上下文策略/经验包/知识注入、wait/read、产物校验、finish/审批/阻塞、PASS 后经验归档 |
 | `engine/agent_flow.py` | 来自 `t3-agent-flow` 的通用确定性引擎，见其 CLI 文档 |
+| `lib/templates.mjs` | 模板/角色清单解耦加载：仓库内置 `templates/plans.json` + 工作区 `.agents/templates/plans.json` 合并；角色列表合并仓库 `assets/roles/` 与工作区 `.agents/roles/` |
 | `public/app.js` | 原生 SPA：hash 路由、轮询、模板/计划构建器、DAG、任务详情、审批、重置、设置 |
-| `assets/roles/*.md` | 示例角色规范，可一键复制到工作区 `.agents/roles/` |
-| `templates/plans.json` | 2/3/4 员工内置模板 |
+| `assets/roles/*.md` | 内置示例角色规范，bootstrap 复制到工作区 `.agents/roles/`（不覆盖工作区已有自定义角色） |
+| `templates/plans.json` | 仅内置模板（two-step / three-step / four-parallel）；用户模板放工作区 `.agents/templates/plans.json` |
 
 ## 3. T3 Code MCP 集成细节
 
@@ -181,9 +185,11 @@ sequenceDiagram
 ### 4.1 线程复用规则
 
 - 目标员工条目不存在 / `status != active` / 无 `threadId`（回退旧字段 `thread_id`）→ `t3_thread_launch`，写入 `role`、`role_file`、`threadId`、`link`、`status:"active"`、`created_at`、`last_used_at`、`last_task_id`。
-- 条目 `active`：`freshContext = entry.last_task_id !== taskId`：
-  - 跨任务（新任务第一次使用该员工）→ `true`，隔离上一任务上下文；
-  - 同任务后续步骤 / 重试 / 审批恢复 → `false`，保留任务上下文。
+- 条目 `active`：默认 `freshContext = entry.last_task_id !== taskId`，但可被步骤 `context_policy` 覆盖：
+  - 跨任务（新任务第一次使用该员工）→ `auto` 解析为 `fresh`：`freshContext=true`，重置对话历史，但注入员工长期经验包（playbook/memory/task-index）+ 共享知识库 Top-k 摘要 + 可选经验卡 inbox 路径；
+  - 同任务后续步骤 / 重试 / 审批恢复 → `auto` 解析为 `resume`（`freshContext=false`）保留任务上下文；
+  - `context_policy: "fresh"` 强制重置并注入经验/知识；`"resume"` 强制保留线程历史；`"checkpoint"` 重置并注入框架从 `STATE.json` 压缩生成的 task checkpoint（前序 PASS 摘要 + 当前输入输出），避免长串行链上下文累积。
+- 上下文注入均有字符上限：playbook/memory/task-index 取尾部（最新）片段，知识库取 Top-k 摘要（默认 3 条、总量限长），并提示 agent 优先读摘要/必要文件，避免把大报告或原始输出整文件塞入上下文。
 - Runner 不因为 `t3_thread_wait` 超时或回传格式错误重建线程；只有 `t3_thread_send` 明确抛错且当前流程按异常阻塞后，由用户修复/重试。
 - 同一任务内，**不同员工的 ready 步骤可并行派发**：Runner 每轮取出全部 ready 步骤，按 employee 去重（同一员工线程仍串行，引擎 `start` 也会拒绝同员工并发），并发执行 `launch/send → wait/read → finish` 的等待与回传流程；不同员工线程同时处于运行中，fan-in 步骤会等其全部依赖 PASS 后才就绪。
 - 并发安全：Runner 用每任务互斥队列串行化所有 Python 引擎状态写操作（`ready/start/finish/reset/block/request-approval`），用全局注册表锁串行化 `employees.json` 的读-改-写，避免多 worker 同时写导致丢更新。
@@ -235,8 +241,11 @@ sequenceDiagram
 
 ## 7. 已知限制与扩展方向
 
+- **并发步骤**：Runner 已支持不同员工并行派发 ready 步骤，同一员工线程保持串行；引擎状态写与注册表写由 Runner 侧互斥串行化。高并发下需注意 T3 Code 线程配额/模型速率，以及外部资源（如真机）需在 DAG 中用依赖链或队列显式串行化。
+- **上下文治理**：已支持 `context_policy`、员工经验包（playbook/memory/task-index）、共享知识 Top-k 注入与 PASS 后自动经验归档；仍缺 token/成本计量、自动上下文压缩阈值、跨任务检索排序调优与经验冲突自动裁决。`.agents/employees/` 为工作区运行时生成目录（已加入 `.gitignore`），跨机/归档需单独备份。
 - **单机单实例**：`.data/config.json` 与任务目录是本地文件；多实例同时控制同一工作区需自行加锁。Runner 的任务并发只在单进程内用 `jobs` Map 去重。
 - **MCP 上下文**：Token 绑定当前 T3 Code 线程上下文（`currentThreadId`/`projectId` 自动发现）；如果从非 T3 环境启动，需要在设置里填写 Token 与可选 projectId/environmentId。
 - **浏览器自动化 UI 未做 E2E 截图测试**：前端逻辑以语法检查 + API 集成测试 + 真实浏览器手工路径为主；后续可加 Playwright E2E。
 - **并发步骤**：Runner 已支持不同员工并行派发 ready 步骤，同一员工线程保持串行；引擎状态写与注册表写由 Runner 侧互斥串行化。高并发下需注意 T3 Code 线程配额/模型速率，以及外部资源（如真机）需在 DAG 中用依赖链或队列显式串行化。
+- **资产解耦（基础框架 vs 用户使用新增）**：仓库只保留框架代码 + 7 个基础角色 + 3 个内置模板；用户自定义角色（`.agents/roles/`）、模板（`.agents/templates/plans.json`）、共享知识（`knowledge/`）、员工经验（`.agents/employees/`）、运行任务（`.agent-flow/`）以及研究专用脚本/测试均位于工作区并被 `.gitignore` 忽略。`GET /api/templates` 由 `lib/templates.mjs` 合并内置与工作区自定义模板；`bootstrapWorkspace` 只补齐缺失的基础角色，不覆盖用户角色。后续升级 console 只需更新框架文件，不会与用户新增资产冲突；研究资产单独提交到私有研究仓。
 - **内嵌 T3 面板**：若需要原生 T3 Code 侧边栏集成，可将 `public/` 视图接入 T3 前端并直接调用 `t3_thread_*` 工具，保留本仓库服务端作为独立控制台方案。
