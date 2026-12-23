@@ -181,6 +181,15 @@ export function createConsoleServer(options = {}) {
       };
     }
     const summary = summarizeState(taskId, state);
+    let parentWait = null;
+    const parentWaitFile = path.join(taskDir, "parent-wait.json");
+    if (fs.existsSync(parentWaitFile)) {
+      try {
+        parentWait = readJson(parentWaitFile, "parent-wait.json");
+      } catch {
+        parentWait = null;
+      }
+    }
     return {
       task: {
         ...summary,
@@ -192,6 +201,7 @@ export function createConsoleServer(options = {}) {
       ready: status?.ready || [],
       events: readEvents(root, taskId, 250),
       running: runner.isRunning(taskId),
+      parent_wait: parentWait,
       workspaceRoot: root,
       warning: status?.warning || null,
     };

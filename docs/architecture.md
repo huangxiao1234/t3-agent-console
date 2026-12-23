@@ -77,6 +77,7 @@ flowchart TB
 | `lib/knowledge-context.mjs` | 共享知识库条目解析、关键词 Top-k 检索与摘要注入（替代整库读取） |
 | `lib/context-policy.mjs` | 步骤上下文策略解析：`auto` / `resume` / `fresh` / `checkpoint`，决定 `freshContext` 与注入内容 |
 | `lib/fs-lock.mjs` | 跨进程文件锁（原子 mkdir + owner pid/host + 陈旧锁回收）：任务引擎命令、员工注册表、员工线程派发租约；锁目录 `<workspace>/.agent-flow/.locks/` |
+| `scripts/host-watch.mjs` | 长任务托管：在 T3 线程前台运行以保持父线程 run 活跃；可自动后台启动 console server（继承 MCP 环境）并轮询任务进度直到终态/超时 |
 | `lib/mock-bridge.mjs` | 演示模式：模拟可复用线程、等待延迟、四行 PASS 回传 |
 | `lib/runner.mjs` | 自动推进状态机：并发派发不同员工的 ready 步骤（同员工串行），引擎/注册表写互斥，上下文策略/经验包/知识注入、wait/read、产物校验、finish/审批/阻塞、PASS 后经验归档 |
 | `engine/agent_flow.py` | 来自 `t3-agent-flow` 的通用确定性引擎，见其 CLI 文档 |
@@ -214,13 +215,20 @@ sequenceDiagram
   - 拒绝：`resolve-approval rejected` → 引擎将关联的 `RUNNING` 步骤标记 `BLOCKED`，任务 `BLOCKED`。
 - `FAIL`：`finish --result FAIL` 由引擎管理 `retry_count/max_retries`；预算内步骤回到 `PENDING`，下一轮 Runner 复用同一线程并附带上一次失败摘要重试；耗尽 → `BLOCKED`。
 
-### 4.5 重置
+### 4.5 重置与父线程生命周期自愈
 
 界面「重置步骤」调用 `/api/tasks/:id/reset`：
 
 - `resetDependents=true`：递归重置所有下游步骤为 `PENDING`（使旧 `PASS` 失效，等待重新执行）；
 - `resetRetries=true`：仅根步骤 `retry_count` 归零；
 - 重置事件写入 `history`（`result:"RESET"`），任务恢复 `RUNNING`；若步骤此前为 `BLOCKED`，需要重置并归零重试次数后再运行。
+
+**父线程 `parent_not_active` 自愈**：
+
+- 识别：`lib/t3-bridge.mjs::isParentInactiveError` 检测错误消息中的 `parent_not_active` / `no longer owns an active thread run`。
+- 派发阶段失败（`t3_thread_launch` / `t3_thread_send`）：Runner 用 `engine.reset` 将步骤回退 `PENDING`，写 `<taskDir>/parent-wait.json`（任务详情 API 返回 `parent_wait`），**不调用 `engine.block`**；runLoop 进入 `parentPaused` 状态，等待 `parentRetryMs`（配置/`AGENT_CONSOLE_PARENT_RETRY_MS`，默认 10000ms）后重新派发。重试失败只更新 attempts/日志（节流），不阻塞任务；成功后删除 sidecar 并记录“父线程上下文已恢复”。
+- 等待/读取阶段失败（`t3_thread_wait` / `t3_thread_read`）：步骤保持 `RUNNING`，`awaitAndFinish` 暂停等待并自动重试，等待超时 `deadline` 会按暂停时长顺延；期间保持员工线程租约，父线程恢复后继续读取/完成步骤。
+- 注意：T3 Code 没有独立于线程 run 的持久 Provider Token；Runner 只能在父线程重新拥有 active run 后自动恢复，因此提供 `scripts/host-watch.mjs` 作为长驻上下文托管方案（在 T3 线程中前台运行，自动后台拉起 console server 并保持该线程 turn 活跃直到任务终态；也可 `--all-running` / `--max-minutes`）。
 
 ## 5. 前端实现
 
@@ -252,7 +260,7 @@ sequenceDiagram
   - 锁带 `owner.json`（pid/host），同机死进程锁会被自动回收；远程主机锁按过期时间回收。
   说明：不同工作区目录之间天然隔离；同一工作区内的多个对话仍共享员工/知识/任务目录，建议不同项目/对话使用不同工作区目录（这是当前的 namespace 边界），同工作区并发由上述锁防覆盖但不会隔离资产可见性。
 - **单机单实例**：`.data/config.json` 与任务目录是本地文件；多实例同时控制同一工作区需自行加锁。Runner 的任务并发只在单进程内用 `jobs` Map 去重。
-- **MCP 上下文**：Token 绑定当前 T3 Code 线程上下文（`currentThreadId`/`projectId` 自动发现）；如果从非 T3 环境启动，需要在设置里填写 Token 与可选 projectId/environmentId。
+- **MCP 上下文**：Token 绑定当前 T3 Code 线程上下文（`currentThreadId`/`projectId` 自动发现）；如果从非 T3 环境启动，需要在设置里填写 Token 与可选 projectId/environmentId。父线程回合结束时 `parent_not_active` 由 Runner 自动暂停重试恢复（`parent-wait.json`），长任务建议配合 `scripts/host-watch.mjs` 保持父线程 run 活跃；T3 Code 暂无独立于线程 run 的持久 Provider Token。
 - **浏览器自动化 UI 未做 E2E 截图测试**：前端逻辑以语法检查 + API 集成测试 + 真实浏览器手工路径为主；后续可加 Playwright E2E。
 - **并发步骤**：Runner 已支持不同员工并行派发 ready 步骤，同一员工线程保持串行；引擎状态写与注册表写由 Runner 侧互斥串行化。高并发下需注意 T3 Code 线程配额/模型速率，以及外部资源（如真机）需在 DAG 中用依赖链或队列显式串行化。
 - **资产解耦（基础框架 vs 用户使用新增）**：仓库只保留框架代码 + 7 个基础角色 + 3 个内置模板；用户自定义角色（`.agents/roles/`）、模板（`.agents/templates/plans.json`）、共享知识（`knowledge/`）、员工经验（`.agents/employees/`）、运行任务（`.agent-flow/`）以及研究专用脚本/测试均位于工作区并被 `.gitignore` 忽略。`GET /api/templates` 由 `lib/templates.mjs` 合并内置与工作区自定义模板；`bootstrapWorkspace` 只补齐缺失的基础角色，不覆盖用户角色。后续升级 console 只需更新框架文件，不会与用户新增资产冲突；研究资产单独提交到私有研究仓。

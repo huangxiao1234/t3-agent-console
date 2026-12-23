@@ -7,6 +7,7 @@
 - **不 fork T3 Code**：作为独立 sidecar 控制台接入已安装的 T3 Code，升级 T3 Code 不冲突；也内置「本地演示模拟」模式，无需 T3 环境即可体验完整界面和工作流。
 - **通用多员工协作**：支持 1..N 个员工、任意无环依赖 DAG、可复用线程注册表、每步独立重试预算、审批透传与 `BLOCKED` 熔断；**不同员工的 ready 步骤并行执行**（同一员工线程串行），fan-in 汇总自动等待全部依赖完成。
 - **上下文治理与员工长期经验**：每步可选 `context_policy`（`auto` / `resume` / `fresh` / `checkpoint`）；员工经验沉淀到 `.agents/employees/<id>/{playbook,memory,task-index}.md`，新任务自动注入压缩经验包 + 共享知识库 Top-k 摘要，避免把全部历史对话塞入上下文；任务 PASS 后自动记录经验并支持可选经验卡 inbox。
+- **父线程生命周期自愈**：检测 T3 Code `parent_not_active` 不再将任务 `BLOCKED`，而是把派发步骤回退 `PENDING` / 等待步骤保持 `RUNNING`，写入 `parent-wait.json` 并按 `parentRetryMs`（默认 10s）自动重试；父线程恢复活跃后任务自动继续。`scripts/host-watch.mjs` 可在 T3 线程中前台托管长任务（可自动启动 console server 继承当前 MCP Token），保持父线程 run 活跃直到任务终态。
 
 ## 功能一览
 
@@ -21,6 +22,7 @@
 | **真实集成** | 自动读取 `T3_ACP_MCP_ENDPOINT` / `T3_ACP_MCP_AUTHORIZATION`（或 `T3_MCP_TOKEN`）；从 T3 Code 环境启动即可零配置连接 |
 | **演示模式** | `mock` 桥模拟可复用线程与四行回传，自动生成占位产物，不调用真实 T3 线程，适合离线体验/测试 |
 | **上下文与经验** | 每步 `context_policy`：`auto`（同任务续跑 resume、新任务 fresh+经验）、`resume`、`fresh`、`checkpoint`；自动注入员工 playbook/memory/task-index 与 `knowledge/*` Top-k 摘要；PASS 后自动追加经验、支持 `.agents/employees/<id>/inbox/<task>--<step>.md` 经验卡；CLI `node scripts/employee-memory.mjs {list,show,search,preview,add,seed,knowledge}` |
+| **父线程恢复 / 托管** | `parent_not_active` 自动暂停重试（不 BLOCKED）、`parent-wait.json` 可见、`GET /api/tasks/:id` 返回 `parent_wait`；`scripts/host-watch.mjs --task <id>` 在 T3 线程前台托管并保持上下文活跃；`AGENT_CONSOLE_PARENT_RETRY_MS` 可调重试间隔 |
 
 ## 架构
 
@@ -60,6 +62,18 @@ flowchart LR
 - 同一任务内续跑默认 `resume` 保留线程上下文；长串行链可把步骤设为 `"context_policy": "checkpoint"`，用框架自动生成的压缩 checkpoint 重置线程历史但保留前序步骤摘要/产物路径。
 - 员工可选在结束前写入 `.agents/employees/<id>/inbox/<task_id>--<step_id>.md`（小标题：`## 新事实`/`## 新方法或命令`/`## 踩坑或反例`/`## 可复用产物`），Runner 会在 PASS 后将其归档并追加到 playbook/memory；即使不写也会自动记录摘要和产物路径。
 - 历史知识种子化：`node scripts/employee-memory.mjs seed` 可从共享知识库为现有员工生成初始经验包；`show`/`search`/`preview` 用于查看与调试注入内容。
+
+### 长任务父线程自愈与托管
+
+T3 Code 的 MCP Token 绑定启动控制台的父线程 run；父线程回合结束后调用 `t3_thread_launch/send` 会返回 `parent_not_active`。现在 Runner 的处理方式：
+
+1. **派发时遇到 `parent_not_active`**：不置任务 `BLOCKED`，而是把步骤通过 `engine.reset` 回退 `PENDING`，写 `.agent-flow/<task>/parent-wait.json`（含 step/employee/attempts/since），事件日志告警；Runner 保持运行并按 `parentRetryMs`（配置项/环境变量 `AGENT_CONSOLE_PARENT_RETRY_MS`，默认 10000ms）自动重试派发。父线程重新活跃后（例如在父线程发一条新消息）自动恢复，无需手动重置。
+2. **等待/读取时遇到 `parent_not_active`**：步骤保持 `RUNNING`，暂停计时并自动重试 `wait/read`，不丢失已开始的员工线程；父线程恢复后继续读取回传并正常 `finish`。
+3. **长驻上下文托管**：在 T3 线程中前台运行 `node scripts/host-watch.mjs --task <taskId>`（或 `--all-running`）：
+   - 若控制台未启动，会用当前 T3 线程环境变量（含 MCP Endpoint/Token）自动后台启动 `server.mjs`；
+   - 前台轮询并打印任务状态，直到任务 `DONE/BLOCKED/WAITING_APPROVAL`（或 `--max-minutes` 超时）；
+   - 脚本运行期间当前 T3 线程 turn 保持活跃，MCP Token 持续有效，从源头避免长任务期间 `parent_not_active`；
+   - 即使脚本/回合结束，Runner 的自动暂停重试仍能兜底恢复。
 
 更详细的设计说明见 [docs/architecture.md](docs/architecture.md)。
 
