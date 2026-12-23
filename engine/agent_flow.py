@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import posixpath
 import re
 import sys
 import tempfile
@@ -69,6 +70,18 @@ def _validate_id(value: Any, label: str) -> str:
             f"{label} 必须匹配 [A-Za-z0-9][A-Za-z0-9_.-]*，当前为: {value!r}"
         )
     return value
+
+
+def _validate_output_path(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise FlowError(f"{label} 必须是非空路径字符串")
+    text = value.strip()
+    if os.path.isabs(text) or posixpath.isabs(text) or text.startswith("~"):
+        raise FlowError(f"{label} 必须是工作区内相对路径，不能是绝对路径: {value!r}")
+    normalized = posixpath.normpath(text.replace("\\", "/"))
+    if normalized in (".", "..") or normalized.startswith("../"):
+        raise FlowError(f"{label} 不允许越出工作区: {value!r}")
+    return text
 
 
 def _string_list(value: Any, label: str) -> List[str]:
@@ -210,6 +223,10 @@ def normalize_plan(plan_data: Any, default_max_retries: int) -> List[Dict[str, A
             raise FlowError(f"{where}.instructions 必须是字符串")
         inputs = _string_list(raw.get("inputs", []), f"{where}.inputs")
         outputs = _string_list(raw.get("outputs", []), f"{where}.outputs")
+        outputs = [
+            _validate_output_path(item, f"{where}.outputs[{idx}]")
+            for idx, item in enumerate(outputs)
+        ]
         acceptance_raw = raw.get("acceptance", [])
         acceptance = _string_list(acceptance_raw, f"{where}.acceptance")
 

@@ -68,7 +68,7 @@ Agent 会自动创建这 4 个角色和 4 步串行 DAG（剪辑 → 文案 → 
 - **零外部依赖**：Node.js 18+（仅标准库）+ Python 3.9+（内置工作流引擎）+ 原生前端；无需数据库、构建工具或 npm install。
 - **不 fork T3 Code**：作为独立 sidecar 控制台接入已安装的 T3 Code，升级 T3 Code 不冲突；也内置「本地演示模拟」模式，无需 T3 环境即可体验完整界面和工作流。
 - **通用多员工协作**：支持 1..N 个员工、任意无环依赖 DAG、可复用线程注册表、每步独立重试预算、审批透传与 `BLOCKED` 熔断；**不同员工的 ready 步骤并行执行**（同一员工线程串行），fan-in 汇总自动等待全部依赖完成。
-- **上下文治理与员工长期经验**：每步可选 `context_policy`（`auto` / `resume` / `fresh` / `checkpoint`）；员工经验沉淀到 `.agents/employees/<id>/{playbook,memory,task-index}.md`，新任务自动注入压缩经验包 + 共享知识库 Top-k 摘要，避免把全部历史对话塞入上下文；任务 PASS 后自动记录经验并支持可选经验卡 inbox。
+- **上下文治理与员工长期经验**：每步可选 `context_policy`（`auto` / `resume` / `fresh` / `checkpoint`）；员工经验沉淀到 `.agents/employees/<id>/`（`memory.md`/`task-index.md` 每次 PASS 自动生成，`playbook.md` 按需/经验卡/seed 生成），新任务自动注入压缩经验包 + 共享知识库 Top-k 摘要，避免把全部历史对话塞入上下文；任务 PASS 后自动记录经验并支持可选经验卡 inbox。
 - **父线程生命周期自愈**：检测 T3 Code `parent_not_active` 不再将任务 `BLOCKED`，而是把派发步骤回退 `PENDING` / 等待步骤保持 `RUNNING`，写入 `parent-wait.json` 并按 `parentRetryMs`（默认 10s）自动重试；父线程恢复活跃后任务自动继续。`scripts/host-watch.mjs` 可在 T3 线程中前台托管长任务（可自动启动 console server 继承当前 MCP Token），保持父线程 run 活跃直到任务终态。
 
 ## 功能一览
@@ -123,7 +123,7 @@ flowchart LR
   - 本步骤输入/输出/验收标准。
 - 同一任务内续跑默认 `resume` 保留线程上下文；长串行链可把步骤设为 `"context_policy": "checkpoint"`，用框架自动生成的压缩 checkpoint 重置线程历史但保留前序步骤摘要/产物路径。
 - 员工可选在结束前写入 `.agents/employees/<id>/inbox/<task_id>--<step_id>.md`（小标题：`## 新事实`/`## 新方法或命令`/`## 踩坑或反例`/`## 可复用产物`），Runner 会在 PASS 后将其归档并追加到 playbook/memory；即使不写也会自动记录摘要和产物路径。
-- 历史知识种子化：`node scripts/employee-memory.mjs seed` 可从共享知识库为现有员工生成初始经验包；`show`/`search`/`preview` 用于查看与调试注入内容。
+- 历史知识种子化：`node scripts/employee-memory.mjs seed` 可从共享知识库为现有员工生成初始经验包；`show`/`search`/`preview` 用于查看与调试注入内容。该 CLI 的工作区解析优先级为 `--workspace <dir>` > `AGENT_FLOW_WORKSPACE` > `AGENT_CONSOLE_WORKSPACE`（兼容）> 当前目录。
 
 ### 长任务父线程自愈与托管
 
@@ -219,6 +219,7 @@ AGENT_CONSOLE_MODE=mock AGENT_FLOW_WORKSPACE=/tmp/agent-console-demo node server
 | `T3_ACP_MCP_ENDPOINT` / `T3_MCP_ENDPOINT` | `http://127.0.0.1:3773/mcp` | T3 Code MCP 端点 |
 | `T3_ACP_MCP_AUTHORIZATION` / `T3_MCP_TOKEN` | 无 | MCP 认证（支持 `Bearer ...` 或裸 Token） |
 | `AGENT_CONSOLE_STEP_TIMEOUT_MS` | `600000` | 单步等待员工线程完成超时（毫秒） |
+| `AGENT_CONSOLE_PARENT_RETRY_MS` | `10000` | `parent_not_active` 后自动重试间隔（毫秒，最小 100） |
 
 > 优先级：界面保存的配置（Endpoint/Token）> 环境变量 > 默认值。Token 不会通过 API 回显给前端。
 
@@ -298,12 +299,20 @@ t3-agent-console/
 └── LICENSE
 ```
 
-## 测试与自检
+## 测试与上库门禁
+
+**每次改动上库前必须通过 `npm run verify`（= `npm run check && npm test`）。** 完整测试分层、CI 矩阵、合并前检查清单见 [docs/testing.md](docs/testing.md)。
 
 ```bash
-npm test          # node --test + Python unittest（控制台 API、MCP/协议、配置脱敏、DAG/重试/审批/引擎）
-npm run check     # 所有 JS 文件语法检查 + Python 引擎编译检查
+npm run verify    # 上库前必跑：自动语法/编译检查 + 全部 Node/Python 测试（含 mock E2E/CLI/文档契约）
+npm run check     # 自动遍历全仓库 JS/MJS + Python 语法/编译检查
+npm test          # Node 全量测试（单元/API/CLI/文档契约/独立进程 README mock E2E）+ Python 引擎测试
+npm run test:docs # 基础资产/无定制内容/README/API/CLI/CI 契约
+npm run test:cli  # employee-memory CLI 工作区解析与 host-watch 命令测试
+npm run test:e2e  # 独立进程 + 外部工作区的内容团队 4 步 mock E2E
 ```
+
+CI（`.github/workflows/test.yml`）在 `pull_request`、`push main`、`workflow_dispatch` 上运行：static job（自动语法检查 + 文档契约 + CLI 测试）+ Node 18/20/24 × Python 3.9/3.11 测试矩阵（含独立进程 mock E2E）；任一失败不应合并/上库。真实 T3 线程与真机能力属于需人工/受控环境 smoke 的 `[BOUND]` 验证项，见 `docs/testing.md` 的发布检查清单。
 
 验证覆盖：
 

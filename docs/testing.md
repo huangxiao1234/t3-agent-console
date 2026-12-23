@@ -1,0 +1,56 @@
+# 测试策略与上库门禁
+
+本文档把 20261224 独立验证员（`console-verifier`）的验证过程固化为测试分层与合并/上库门禁。原则：**任何改动必须通过 `npm run verify`，CI 全绿后才允许上库；真实 T3 线程与真机能力是受控环境验证项，不能用 mock 结果冒充。**
+
+## 1. 测试分层
+
+| 层级 | 测试内容 | 命令/文件 | 何时跑 |
+| --- | --- | --- | --- |
+| L0 静态/资产/文档契约 | 自动发现全仓 JS/MJS `node --check` + Python compile；3 内置模板 / 7 基础角色；tracked 文件无 `.agent-flow/.agents/.data/knowledge`；代码/资产无定制化关键词；README 快速开始与 API/CLI/CI 契约 | `npm run check`、`npm run test:docs`（`tests/docs-contract.test.mjs`） | pre-commit、CI static job、每次上库 |
+| L1 单元/集成 | DAG/重试/审批/并发、协议解析、模板/角色合并、context_policy、经验包/inbox/seed、知识 Top-k、缺产物 FAIL/路径越界、文件锁 | `npm test`（Node `tests/*.test.mjs` + Python `tests/test_agent_flow.py`） | 每次改动/CI 矩阵 |
+| L2 API 集成 | mock 模式 N 员工 DAG、并行/同员工串行、BLOCKED 审批、重置、错误校验、路径穿越、Token 脱敏 | `tests/console.test.mjs`、`tests/t3-bridge.test.mjs` 等 | 每次改动/CI |
+| L3 README mock E2E | 独立进程 `server.mjs` + 外部临时 workspace/data + 内容团队 4 角色/4 步串行自定义模板 → DONE、产物、员工注册、线程复用、经验包、clone 仓不污染 | `npm run test:e2e`（`tests/e2e-readme-mock.test.mjs`） | 每次改动/CI |
+| L4 CLI 子进程 | `employee-memory.mjs` 的 `--workspace`/`AGENT_FLOW_WORKSPACE`/`AGENT_CONSOLE_WORKSPACE`/cwd 四入口一致、show/preview/knowledge；`host-watch --help` | `npm run test:cli`（`tests/cli.test.mjs`） | 每次改动/CI static job |
+| L5 并发与父线程自愈 | 跨进程文件锁串行/陈旧锁回收；`parent_not_active` launch/wait/read 自动暂停重试、deadline 顺延、sidecar 清理 | `tests/fs-lock.test.mjs`、`tests/parent-recovery.test.mjs` | 每次改动/CI |
+| L6 受控真实 T3 smoke | `/api/t3/test` 连接、真实 `t3_thread_launch → wait → read → PASS` 一步 handoff smoke（脱敏） | 手动/独立 self-hosted job（需 `T3_ACP_MCP_ENDPOINT`/`T3_ACP_MCP_AUTHORIZATION`） | 发布前/改动 MCP/行生命周期时 |
+| L7 真机只读验证 | 在研究/真机环境按角色规范只读采集，归档原始证据；不进入 console 单测/普通 PR 门禁 | 研究任务/独立 lab | 按项目/发布需要 |
+
+## 2. 当前测试文件与覆盖
+
+- `tests/console.test.mjs`：mock API 集成、并行/串行、审批、模板/角色合并、10 并行+串行链。
+- `tests/t3-bridge.test.mjs`：MCP 客户端/桥、协议解析、Prompt 构造、鉴权错误。
+- `tests/employee-memory.test.mjs`：经验包/知识 Top-k/上下文策略/runner 注入归档。
+- `tests/fs-lock.test.mjs`：文件锁串行/错误释放/死进程与过期锁回收。
+- `tests/parent-recovery.test.mjs`：`parent_not_active` launch/wait/read 自愈、host-watch help。
+- `tests/runner-race.test.mjs`：ready 陈旧空结果竞态重查。
+- `tests/runner-output.test.mjs`：计划 outputs 必须工作区内相对路径；缺产物 FAIL/BLOCKED；越界 artifact 拒绝。
+- `tests/cli.test.mjs`：employee-memory CLI 四入口与知识检索；host-watch help。
+- `tests/e2e-readme-mock.test.mjs`：独立进程 README 内容团队 4 步 mock E2E + 线程复用 + 经验包 + repo 不污染。
+- `tests/docs-contract.test.mjs`：资产清单/无定制/README/API/CLI/CI 契约。
+- `tests/test_agent_flow.py`：引擎 DAG/重试/审批/reset/SKIP/context_policy/注册表校验/输出路径校验。
+
+## 3. CI 与本地门禁
+
+- 本地：`npm run verify`（`npm run check && npm test`）必须通过后再提交/推送；涉及 `public/` 时另做浏览器冒烟；涉及 MCP/父线程时尽量复跑 `tests/parent-recovery.test.mjs`。
+- CI（`.github/workflows/test.yml`）：
+  - 触发：`pull_request`、`push main`、`workflow_dispatch`；`concurrency` 取消旧运行；
+  - job `static`（Node 24 / Python 3.11）：`npm run check` + `npm run test:docs` + `npm run test:cli`；
+  - job `test`：Node 18/20/24 × Python 3.9/3.11 矩阵运行 `npm test`（含独立进程 mock E2E）。
+- 分支保护建议：GitHub/Gitee `main` 要求 CI 全绿、禁止跳过；如平台不支持保护，则以 `npm run verify` + CI 结果作为人工合并前置条件。
+
+## 4. 合并/上库前检查清单
+
+- [ ] `npm run verify` 本地通过，输出无 fail；
+- [ ] CI static + 测试矩阵全绿；
+- [ ] 改动若涉及 `lib/runner.mjs`/`t3-bridge.mjs`/`fs-lock.mjs`/`engine/agent_flow.py`：对应单元/集成/E2E 已同步更新并通过；
+- [ ] 若改 `scripts/*.mjs` 参数/环境变量：`tests/cli.test.mjs` 与 README/docs 同步；
+- [ ] 若改模板/角色/工作区解耦：`tests/docs-contract.test.mjs` 资产清单与无定制扫描通过；
+- [ ] 若改 MCP/父线程/托管：`tests/parent-recovery.test.mjs` 通过，发布前按可用的真实 T3 smoke 验收；
+- [ ] 若改前端 `public/**`：语法检查通过，并按需手工/后续 Playwright 验证新建向导、任务详情、审批、文件预览；
+- [ ] 确认 tracked 文件未混入 `.agent-flow/.agents/knowledge/.data` 或研究/项目定制资产；
+- [ ] 发布/打 tag 前在全新临时目录 clone 运行 `npm run verify` 并按 README 快速开始做一次 mock/真实对话验收（真实 T3/真机项标 `[BOUND]` 或留证据）。
+
+## 5. 验证边界
+
+- mock E2E 不能替代真实 T3 线程/模型质量、浏览器 UI 真实交互、真机实验与用户验收；这些项需对应受控环境/人工 smoke。
+- 当前 CI 不运行真实 T3 或真机；它们属于发布前受控检查，结果需脱敏记录。

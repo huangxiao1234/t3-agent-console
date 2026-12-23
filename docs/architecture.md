@@ -73,7 +73,7 @@ flowchart TB
 | `lib/engine.mjs` | 以工作区为 cwd 调用 `python3 engine/agent_flow.py ... --json`，封装 init/plan/ready/start/finish/reset/block/approval/validate |
 | `lib/t3-mcp-client.mjs` | MCP 初始化（`initialize` + `notifications/initialized`）、`mcp-session-id`、JSON/SSE 响应解析、`tools/call`、会话过期重试 |
 | `lib/t3-bridge.mjs` | T3 线程操作封装、`buildStepPrompt`（含经验包/知识 Top-k/checkpoint/经验卡 inbox 注入）、`parseProtocol` 四行协议解析、最新 assistant 消息提取 |
-| `lib/employee-memory.mjs` | 员工长期经验包（`.agents/employees/<id>/{playbook,memory,task-index}.md`）：读/尾部截断/注入、PASS 后自动记录、inbox 经验卡解析归档、从共享知识库种子化 |
+| `lib/employee-memory.mjs` | 员工长期经验包（`.agents/employees/<id>/`：`memory.md`/`task-index.md` PASS 后自动生成，`playbook.md` 按需由 inbox 方法/踩坑或 seed 生成）：读/尾部截断/注入、记录、inbox 经验卡解析归档、从共享知识库种子化 |
 | `lib/knowledge-context.mjs` | 共享知识库条目解析、关键词 Top-k 检索与摘要注入（替代整库读取） |
 | `lib/context-policy.mjs` | 步骤上下文策略解析：`auto` / `resume` / `fresh` / `checkpoint`，决定 `freshContext` 与注入内容 |
 | `lib/fs-lock.mjs` | 跨进程文件锁（原子 mkdir + owner pid/host + 陈旧锁回收）：任务引擎命令、员工注册表、员工线程派发租约；锁目录 `<workspace>/.agent-flow/.locks/` |

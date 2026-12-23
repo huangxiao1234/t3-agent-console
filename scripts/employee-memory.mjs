@@ -9,7 +9,13 @@ import {
 } from "../lib/employee-memory.mjs";
 import { loadKnowledgeEntries, searchKnowledge } from "../lib/knowledge-context.mjs";
 
-const ROOT = path.resolve(process.env.AGENT_CONSOLE_WORKSPACE || process.cwd());
+let ROOT = process.cwd();
+
+export function resolveWorkspaceRoot(flags = {}, env = process.env, cwd = process.cwd()) {
+  const cli = typeof flags.workspace === "string" && flags.workspace.trim() ? flags.workspace.trim() : "";
+  const chosen = cli || env.AGENT_FLOW_WORKSPACE || env.AGENT_CONSOLE_WORKSPACE || cwd;
+  return path.resolve(chosen);
+}
 
 function parseArgs(argv) {
   const flags = {};
@@ -17,13 +23,18 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg.startsWith("--")) {
-      const key = arg.slice(2);
-      const next = argv[i + 1];
-      if (next === undefined || next.startsWith("--")) {
-        flags[key] = true;
+      const eq = arg.indexOf("=");
+      if (eq > 2) {
+        flags[arg.slice(2, eq)] = arg.slice(eq + 1);
       } else {
-        flags[key] = next;
-        i += 1;
+        const key = arg.slice(2);
+        const next = argv[i + 1];
+        if (next === undefined || next.startsWith("--")) {
+          flags[key] = true;
+        } else {
+          flags[key] = next;
+          i += 1;
+        }
       }
     } else {
       positionals.push(arg);
@@ -148,6 +159,7 @@ function cmdPreview(employeeId) {
 function main() {
   const [command, ...rest] = process.argv.slice(2);
   const { flags, positionals } = parseArgs(rest);
+  ROOT = resolveWorkspaceRoot(flags);
   if (command === "list") return cmdList();
   if (command === "show") return cmdShow(positionals[0]);
   if (command === "search") return cmdSearch(positionals[0], positionals.slice(1).join(" "));
@@ -162,7 +174,9 @@ function main() {
   node scripts/employee-memory.mjs preview <employee_id>
   node scripts/employee-memory.mjs add --employee <id> --task <task_id> --step <step_id> --title "<标题>" --summary "<摘要>" [--facts "..."] [--methods "..."] [--pitfalls "..."] [--source-file <path>] [--inbox <file>]
   node scripts/employee-memory.mjs seed [--force]
-  node scripts/employee-memory.mjs knowledge [--q "<关键词>"] [--limit 3]`);
+  node scripts/employee-memory.mjs knowledge [--q "<关键词>"] [--limit 3]
+
+工作区优先级: --workspace <dir> > AGENT_FLOW_WORKSPACE > AGENT_CONSOLE_WORKSPACE > 当前目录`);
 }
 
 try {
