@@ -23,6 +23,3 @@ __pycache__/
 .agent-flow/
 .agents/
 knowledge/
-scripts/ios-knowledge.mjs
-tests/ios-knowledge.test.mjs
-docs/content-team.md

@@ -77,7 +77,17 @@ Console 仓库只维护基础框架和默认资产；用户/研究团队新增�
 | 员工经验包 | 工作区 `.agents/employees/<id>/` | 工作区运行时/可备份到研究仓库 |
 | 任务状态与产物 | 工作区 `.agent-flow/<task_id>/` | 运行时 |
 
-`GET /api/templates` 会合并仓库内置模板与工作区 `.agents/templates/plans.json`（同名自定义模板覆盖内置），角色列表合并内置与 `.agents/roles/`；上述工作区目录/研究脚本/研究测试已加入 `.gitignore`，不会在 console 仓库产生未跟踪改动。研究资产统一归档在私有仓 `ios-memory-research`。
+`GET /api/templates` 会合并仓库内置模板与工作区 `.agents/templates/plans.json`（同名自定义模板覆盖内置），角色列表合并内置与 `.agents/roles/`。工作区还承载 `.agents/employees/`（员工经验包）、`.agents/scripts/`（自定义脚本，如共享知识工具）和 `.agent-flow/`（任务运行时）；这些目录在 console 仓库中已被 `.gitignore` 忽略。
+
+**推荐部署方式：console 代码仓与用户工作区分离。** 例如：
+
+```bash
+# console 代码目录
+cd /path/to/t3-agent-console
+AGENT_FLOW_WORKSPACE=/path/to/t3-agent-workspace node server.mjs
+```
+
+仓库更新、git 操作只发生在 console 代码目录；任务状态、员工注册表、自定义角色/模板、共享知识、员工经验包都在独立工作区目录，并通过 `AGENT_FLOW_WORKSPACE`（或设置页 `workspaceRoot`/.data/config.json）切换。多控制台实例共享同一工作区时，引擎状态、员工注册表和员工线程派发使用跨进程锁（`lib/fs-lock.mjs`，`.agent-flow/.locks/`）串行化，避免互相覆盖。
 
 ## 快速开始
 

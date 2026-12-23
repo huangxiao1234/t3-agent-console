@@ -76,6 +76,7 @@ flowchart TB
 | `lib/employee-memory.mjs` | 员工长期经验包（`.agents/employees/<id>/{playbook,memory,task-index}.md`）：读/尾部截断/注入、PASS 后自动记录、inbox 经验卡解析归档、从共享知识库种子化 |
 | `lib/knowledge-context.mjs` | 共享知识库条目解析、关键词 Top-k 检索与摘要注入（替代整库读取） |
 | `lib/context-policy.mjs` | 步骤上下文策略解析：`auto` / `resume` / `fresh` / `checkpoint`，决定 `freshContext` 与注入内容 |
+| `lib/fs-lock.mjs` | 跨进程文件锁（原子 mkdir + owner pid/host + 陈旧锁回收）：任务引擎命令、员工注册表、员工线程派发租约；锁目录 `<workspace>/.agent-flow/.locks/` |
 | `lib/mock-bridge.mjs` | 演示模式：模拟可复用线程、等待延迟、四行 PASS 回传 |
 | `lib/runner.mjs` | 自动推进状态机：并发派发不同员工的 ready 步骤（同员工串行），引擎/注册表写互斥，上下文策略/经验包/知识注入、wait/read、产物校验、finish/审批/阻塞、PASS 后经验归档 |
 | `engine/agent_flow.py` | 来自 `t3-agent-flow` 的通用确定性引擎，见其 CLI 文档 |
@@ -243,6 +244,13 @@ sequenceDiagram
 
 - **并发步骤**：Runner 已支持不同员工并行派发 ready 步骤，同一员工线程保持串行；引擎状态写与注册表写由 Runner 侧互斥串行化。高并发下需注意 T3 Code 线程配额/模型速率，以及外部资源（如真机）需在 DAG 中用依赖链或队列显式串行化。
 - **上下文治理**：已支持 `context_policy`、员工经验包（playbook/memory/task-index）、共享知识 Top-k 注入与 PASS 后自动经验归档；仍缺 token/成本计量、自动上下文压缩阈值、跨任务检索排序调优与经验冲突自动裁决。`.agents/employees/` 为工作区运行时生成目录（已加入 `.gitignore`），跨机/归档需单独备份。
+- **推荐代码仓与工作区分离**：把 `AGENT_FLOW_WORKSPACE` / 设置页 `workspaceRoot` 指向独立用户工作区目录（不要指向 console 代码仓本身）。console 仓库只跟踪框架代码、内置角色/模板；任务运行目录 `.agent-flow/`、自定义角色 `.agents/roles/`、自定义模板 `.agents/templates/plans.json`、共享知识 `knowledge/`、员工经验 `.agents/employees/`、自定义脚本 `.agents/scripts/` 全部在工作区目录中，仓库更新/git 操作不会污染用户资产。
+- **跨进程并发（同一工作区多实例/多对话）**：`lib/fs-lock.mjs` 提供基于原子 mkdir 的文件锁，锁位于 `<workspace>/.agent-flow/.locks/`：
+  - `task-<id>.lock`：`lib/engine.mjs` 每次调用 `agent_flow.py` 都持有，保证跨进程引擎状态写串行；
+  - `registry.lock`：Runner 读-改-写 `employees.json` 时持有；
+  - `employee-<id>.lock`：Runner 派发/等待某员工步骤期间持有，保证同一 T3 员工线程同一时刻只处理一个 turn（跨进程租约）；
+  - 锁带 `owner.json`（pid/host），同机死进程锁会被自动回收；远程主机锁按过期时间回收。
+  说明：不同工作区目录之间天然隔离；同一工作区内的多个对话仍共享员工/知识/任务目录，建议不同项目/对话使用不同工作区目录（这是当前的 namespace 边界），同工作区并发由上述锁防覆盖但不会隔离资产可见性。
 - **单机单实例**：`.data/config.json` 与任务目录是本地文件；多实例同时控制同一工作区需自行加锁。Runner 的任务并发只在单进程内用 `jobs` Map 去重。
 - **MCP 上下文**：Token 绑定当前 T3 Code 线程上下文（`currentThreadId`/`projectId` 自动发现）；如果从非 T3 环境启动，需要在设置里填写 Token 与可选 projectId/environmentId。
 - **浏览器自动化 UI 未做 E2E 截图测试**：前端逻辑以语法检查 + API 集成测试 + 真实浏览器手工路径为主；后续可加 Playwright E2E。
