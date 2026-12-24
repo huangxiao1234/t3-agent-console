@@ -41,7 +41,7 @@ jobs:
         run: npm run smoke:ui -- --require-browser
 
   test:
-    name: Tests (Node ${{ matrix.node }} / Python ${{ matrix.python }})
+    name: Tests (${{ matrix.os }} / Node ${{ matrix.node }} / Python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
