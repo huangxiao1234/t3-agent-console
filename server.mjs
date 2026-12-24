@@ -13,6 +13,7 @@ import {
   CONSOLE_ROOT,
   appendEvent,
   bootstrapWorkspace,
+  checkWorkspaceWritable,
   ensureRegistryInitialized,
   listTaskIds,
   nowIso,
@@ -225,6 +226,10 @@ export function createConsoleServer(options = {}) {
   async function createTask(body) {
     const config = configStore.load();
     const root = config.workspaceRoot;
+    const workspaceCheck = checkWorkspaceWritable(root);
+    if (!workspaceCheck.ok) {
+      throw new HttpError(503, `工作区不可写（${root}）：${workspaceCheck.error}`);
+    }
     let taskId = body.taskId ? validateTaskId(String(body.taskId).trim()) : autoTaskId();
     while (fs.existsSync(taskDirOf(root, taskId))) taskId = autoTaskId();
     const request = String(body.request || "").trim();
@@ -236,7 +241,14 @@ export function createConsoleServer(options = {}) {
     }
     const plan = replaceTaskId(body.plan, taskId);
     const taskDir = taskDirOf(root, taskId);
-    fs.mkdirSync(taskDir, { recursive: true });
+    try {
+      fs.mkdirSync(taskDir, { recursive: true });
+    } catch (error) {
+      if (["EPERM", "EACCES", "EROFS"].includes(error.code)) {
+        throw new HttpError(503, `工作区不可写（${root}）：${error.message}`);
+      }
+      throw error;
+    }
     const planPath = path.join(taskDir, "plan.json");
     writeJsonAtomic(planPath, plan);
     try {
@@ -422,12 +434,15 @@ export function createConsoleServer(options = {}) {
     const root = config.workspaceRoot;
 
     if (method === "GET" && pathname === "/api/health") {
+      const workspaceCheck = checkWorkspaceWritable(root);
       return sendJson(res, 200, {
         ok: true,
         name: "t3-agent-console",
         version: VERSION,
         time: nowIso(),
         running: runner.listRunning(),
+        workspaceWritable: workspaceCheck.ok,
+        workspaceWriteError: workspaceCheck.error,
         config: configStore.publicView(config),
       });
     }
@@ -693,7 +708,11 @@ if (isMain) {
       const config = app.configStore.publicView();
       console.log(`\n  T3 Agent Console v${VERSION}`);
       console.log(`  ➜ 本地地址:   http://${host === "0.0.0.0" ? "localhost" : host}:${port}`);
-      console.log(`  ➜ 工作区:     ${config.workspaceRoot}`);
+      const workspaceCheck = checkWorkspaceWritable(config.workspaceRoot);
+      console.log(`  ➜ 工作区:     ${config.workspaceRoot}${workspaceCheck.ok ? "" : `  ⚠️ 不可写：${workspaceCheck.error}`}`);
+      if (!workspaceCheck.ok) {
+        console.log("     警告：当前进程无法写入工作区目录，创建任务/保存状态会失败；请检查目录权限、沙箱或 AGENT_FLOW_WORKSPACE。");
+      }
       console.log(`  ➜ 执行模式:   ${config.mode === "mock" ? "本地演示模拟 (mock)" : "T3 Code 真实线程 (t3)"}`);
       console.log(
         `  ➜ T3 MCP:     ${config.t3.configured ? `已配置（${config.t3.tokenSource}）` : "未配置（可在界面设置或从 T3 Code 环境启动）"}`,

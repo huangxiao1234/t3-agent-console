@@ -19,11 +19,14 @@
 
 - `tests/console.test.mjs`：mock API 集成、并行/串行、审批、模板/角色合并、10 并行+串行链。
 - `tests/t3-bridge.test.mjs`：MCP 客户端/桥、协议解析、Prompt 构造、鉴权错误。
-- `tests/employee-memory.test.mjs`：经验包/知识 Top-k/上下文策略/runner 注入归档。
+- `tests/employee-memory.test.mjs`：经验包/知识 Top-k/上下文策略/runner 注入归档、`superseded_by` 过滤与 erratum/updated_at。
 - `tests/fs-lock.test.mjs`：文件锁串行/错误释放/死进程与过期锁回收。
 - `tests/parent-recovery.test.mjs`：`parent_not_active` launch/wait/read 自愈、host-watch help。
 - `tests/runner-race.test.mjs`：ready 陈旧空结果竞态重查。
 - `tests/runner-output.test.mjs`：计划 outputs 必须工作区内相对路径；缺产物 FAIL/BLOCKED；越界 artifact 拒绝。
+- `tests/role-override.test.mjs`：`step.role_file` / plan `role_file` 覆盖优先级，注册表默认角色不被修改，缺失角色明确失败。
+- `tests/preflight.test.mjs`：工作区可写性检查、`/api/health` 可写状态、不可写工作区创建任务返回 503。
+- `tests/workspace-lock.test.mjs`：共享文件锁 CLI 跨进程串行、退出码传播、锁清理。
 - `tests/cli.test.mjs`：employee-memory CLI 四入口与知识检索；host-watch help。
 - `tests/e2e-readme-mock.test.mjs`：独立进程 README 内容团队 4 步 mock E2E + 线程复用 + 经验包 + repo 不污染。
 - `tests/docs-contract.test.mjs`：资产清单/无定制/README/API/CLI/CI 契约。

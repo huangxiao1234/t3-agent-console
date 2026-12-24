@@ -188,6 +188,9 @@ test("buildStepPrompt includes role, task, outputs, acceptance and retry context
   assert.match(prompt, /单测失败/);
   assert.match(prompt, /STATUS: PASS \| FAIL \| BLOCKED/);
   assert.match(prompt, /总长度 ≤200 字/);
+  assert.match(prompt, /证据与结论纪律/);
+  assert.match(prompt, /否定性\/不可测结论/);
+  assert.match(prompt, /单一失败\/权限或沙箱拒绝/);
 });
 
 test("T3Bridge speaks MCP: testConnection, launch, send, wait, read + protocol", async () => {

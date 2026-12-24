@@ -173,6 +173,75 @@ test("knowledge top-k retrieval returns relevant summaries and respects char cap
   }
 });
 
+test("knowledge search/seed skip superseded entries and honor erratum/updated_at", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kb-supersede-"));
+  try {
+    writeKnowledgeEntry(
+      tmp,
+      "old1",
+      {
+        title: "旧结论：演示机制不存在",
+        employee: "researcher-old",
+        task_id: "t-old",
+        tags: ["demo", "mount"],
+        created_at: "2026-12-01T00:00:00Z",
+        updated_at: "2026-12-24T00:00:00Z",
+        superseded_by: "new1",
+        source_file: ".agent-flow/old/r.md",
+      },
+      "旧结论说无法挂载、无增量。",
+    );
+    writeKnowledgeEntry(
+      tmp,
+      "new1",
+      {
+        title: "更正结论：演示机制已成功挂载",
+        employee: "researcher-new",
+        task_id: "t-new",
+        tags: ["demo", "mount"],
+        created_at: "2026-12-24T00:00:00Z",
+        updated_at: "2026-12-24T01:00:00Z",
+        source_file: ".agent-flow/new/r.md",
+      },
+      "更正结论：挂载成功，数据增加体现在外部页。",
+    );
+    writeKnowledgeEntry(
+      tmp,
+      "errata1",
+      {
+        title: "勘误注记条目",
+        employee: "researcher-err",
+        task_id: "t-err",
+        tags: ["demo", "mount"],
+        created_at: "2026-12-24T02:00:00Z",
+        erratum: "部分数值已更正，以更正条目为准",
+      },
+      "带勘误注记但仍有效的摘要。",
+    );
+    const res = searchKnowledge(tmp, "挂载 演示机制", { limit: 5 });
+    assert.equal(res.entries.some((e) => e.id === "old1"), false, "superseded entry must not be returned by default");
+    assert.equal(res.entries.some((e) => e.id === "new1"), true);
+    assert.doesNotMatch(res.text, /旧结论：演示机制不存在/);
+
+    const resAll = searchKnowledge(tmp, "挂载 演示机制", { limit: 5, includeSuperseded: true });
+    assert.equal(resAll.entries.some((e) => e.id === "old1"), true);
+    assert.match(resAll.text, /已取代→new1/);
+
+    const errata = searchKnowledge(tmp, "勘误注记条目", { limit: 2 });
+    assert.equal(errata.entries[0].id, "errata1");
+    assert.match(errata.text, /勘误注记/);
+
+    const seeded = seedEmployeeMemoryFromKnowledge(tmp);
+    assert.equal(seeded.some((s) => s.employee_id === "researcher-old"), false, "seed must skip superseded entries");
+    assert.equal(seeded.some((s) => s.employee_id === "researcher-new"), true);
+    assert.equal(seeded.some((s) => s.employee_id === "researcher-err"), true);
+    const mem = readEmployeeMemory(tmp, "researcher-new", { maxPlaybookChars: 9999, maxMemoryChars: 9999, maxTaskIndexChars: 9999 });
+    assert.match(mem.memory, /更正结论/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("seed employee memory from knowledge is idempotent", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kb-seed-"));
   try {

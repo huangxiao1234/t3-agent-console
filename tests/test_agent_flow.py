@@ -449,6 +449,36 @@ class AgentFlowCliTests(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("context_policy", proc.stderr)
 
+    def test_role_file_field_override(self):
+        plan = {
+            "employees": {"dev": {"role_file": ".agents/dev.md"}},
+            "steps": [
+                {
+                    "id": "a",
+                    "employee": "dev",
+                    "depends_on": [],
+                    "role_file": ".agents/roles/step-role.md",
+                },
+                {"id": "b", "employee": "dev", "depends_on": ["a"]},
+            ],
+        }
+        out = self.init_task(plan)
+        self.assertEqual(out["task_status"], "RUNNING")
+        state = self.state()
+        self.assertEqual(state["steps"][0]["role_file"], ".agents/roles/step-role.md")
+        self.assertEqual(state["steps"][1]["role_file"], "")
+
+        bad = {
+            "employees": {"dev": {"role_file": ".agents/dev.md"}},
+            "steps": [{"id": "x", "employee": "dev", "role_file": 123}],
+        }
+        plan_path = write_json(self.tmp / "bad-role-plan.json", bad)
+        proc = run_cli(
+            "plan", "--task-dir", self.task_dir, "--plan", plan_path, "--replace", "--json"
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("role_file", proc.stderr)
+
     def test_registry_validation(self):
         template = ROOT / "engine" / "templates" / "EMPLOYEES.json"
         proc = run_cli("check-registry", "--registry", template, "--json")

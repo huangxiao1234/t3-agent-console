@@ -67,8 +67,10 @@ Agent 会自动创建这 4 个角色和 4 步串行 DAG（剪辑 → 文案 → 
 - **真实 T3 Code 集成**：通过 T3 Code 官方 MCP 端点调用 `t3_thread_launch` / `t3_thread_send` / `t3_thread_wait` / `t3_thread_read` / `t3_environment_read` / `t3_thread_list` 等工具。
 - **零外部依赖**：Node.js 18+（仅标准库）+ Python 3.9+（内置工作流引擎）+ 原生前端；无需数据库、构建工具或 npm install。
 - **不 fork T3 Code**：作为独立 sidecar 控制台接入已安装的 T3 Code，升级 T3 Code 不冲突；也内置「本地演示模拟」模式，无需 T3 环境即可体验完整界面和工作流。
-- **通用多员工协作**：支持 1..N 个员工、任意无环依赖 DAG、可复用线程注册表、每步独立重试预算、审批透传与 `BLOCKED` 熔断；**不同员工的 ready 步骤并行执行**（同一员工线程串行），fan-in 汇总自动等待全部依赖完成。
+- **通用多员工协作**：支持 1..N 个员工、任意无环依赖 DAG、可复用线程注册表、每步独立重试预算、审批透传与 `BLOCKED` 熔断；**不同员工的 ready 步骤并行执行**（同一员工线程串行），fan-in 汇总自动等待全部依赖完成；步骤可用 `role_file`（或计划员工的 `role_file`）临时覆盖角色规范，**不修改注册表的员工默认角色**。
 - **上下文治理与员工长期经验**：每步可选 `context_policy`（`auto` / `resume` / `fresh` / `checkpoint`）；员工经验沉淀到 `.agents/employees/<id>/`（`memory.md`/`task-index.md` 每次 PASS 自动生成，`playbook.md` 按需/经验卡/seed 生成），新任务自动注入压缩经验包 + 共享知识库 Top-k 摘要，避免把全部历史对话塞入上下文；任务 PASS 后自动记录经验并支持可选经验卡 inbox。
+- **知识治理与证据纪律**：知识条目支持 `supersedes` / `superseded_by` / `erratum` / `updated_at`，自动检索与员工 memory 种子化默认过滤已取代条目、保留勘误警示；Prompt 默认注入证据与结论纪律（否定性结论必须写作用域/证据等级/已尝试入口与失败分类，不能以单次失败推断机制不存在）。
+- **共享文件锁与启动预检**：`scripts/workspace-lock.mjs` 为并行步骤编辑同一共享报告提供跨进程锁；服务启动/健康检查/创建任务前检查工作区可写性，不可写时返回明确 503 错误。
 - **父线程生命周期自愈**：检测 T3 Code `parent_not_active` 不再将任务 `BLOCKED`，而是把派发步骤回退 `PENDING` / 等待步骤保持 `RUNNING`，写入 `parent-wait.json` 并按 `parentRetryMs`（默认 10s）自动重试；父线程恢复活跃后任务自动继续。`scripts/host-watch.mjs` 可在 T3 线程中前台托管长任务（可自动启动 console server 继承当前 MCP Token），保持父线程 run 活跃直到任务终态。
 
 ## 功能一览
@@ -85,6 +87,8 @@ Agent 会自动创建这 4 个角色和 4 步串行 DAG（剪辑 → 文案 → 
 | **演示模式** | `mock` 桥模拟可复用线程与四行回传，自动生成占位产物，不调用真实 T3 线程，适合离线体验/测试 |
 | **上下文与经验** | 每步 `context_policy`：`auto`（同任务续跑 resume、新任务 fresh+经验）、`resume`、`fresh`、`checkpoint`；自动注入员工 playbook/memory/task-index 与 `knowledge/*` Top-k 摘要；PASS 后自动追加经验、支持 `.agents/employees/<id>/inbox/<task>--<step>.md` 经验卡；CLI `node scripts/employee-memory.mjs {list,show,search,preview,add,seed,knowledge}` |
 | **父线程恢复 / 托管** | `parent_not_active` 自动暂停重试（不 BLOCKED）、`parent-wait.json` 可见、`GET /api/tasks/:id` 返回 `parent_wait`；`scripts/host-watch.mjs --task <id>` 在 T3 线程前台托管并保持上下文活跃；`AGENT_CONSOLE_PARENT_RETRY_MS` 可调重试间隔 |
+| **知识/证据治理** | 自动过滤 `superseded_by` 旧知识条目、erratum 警示、更新日期优先；默认 Prompt 注入“否定性结论三要素 + 失败归因”；`scripts/workspace-lock.mjs` 共享文件锁；`step.role_file` 任务级角色覆盖不污染注册表 |
+| **启动预检** | `/api/health` 返回 `workspaceWritable` / `workspaceWriteError`；启动日志警告不可写；任务创建前检查，不可写返回 503 并给出明确错误 |
 
 ## 架构
 
@@ -124,6 +128,8 @@ flowchart LR
 - 同一任务内续跑默认 `resume` 保留线程上下文；长串行链可把步骤设为 `"context_policy": "checkpoint"`，用框架自动生成的压缩 checkpoint 重置线程历史但保留前序步骤摘要/产物路径。
 - 员工可选在结束前写入 `.agents/employees/<id>/inbox/<task_id>--<step_id>.md`（小标题：`## 新事实`/`## 新方法或命令`/`## 踩坑或反例`/`## 可复用产物`），Runner 会在 PASS 后将其归档并追加到 playbook/memory；即使不写也会自动记录摘要和产物路径。
 - 历史知识种子化：`node scripts/employee-memory.mjs seed` 可从共享知识库为现有员工生成初始经验包；`show`/`search`/`preview` 用于查看与调试注入内容。该 CLI 的工作区解析优先级为 `--workspace <dir>` > `AGENT_FLOW_WORKSPACE` > `AGENT_CONSOLE_WORKSPACE`（兼容）> 当前目录。
+- 知识条目元数据可带 `superseded_by` / `erratum` / `updated_at`：框架 Top-k 检索和员工经验种子化默认**跳过 `superseded_by` 非空的旧条目**，带 `erratum` 的有效条目保留并显示警示；需要回看旧条目时显式传 `includeSuperseded: true`（CLI/库层）。
+- 并行步骤若必须修改同一共享报告/文件，用 `node scripts/workspace-lock.mjs run --workspace <工作区根> --path <相对路径> -- <命令>` 包裹写入，锁位于 `.agent-flow/.locks/file-*.lock`，跨进程串行且自动释放。
 
 ### 长任务父线程自愈与托管
 
