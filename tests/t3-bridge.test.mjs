@@ -312,9 +312,12 @@ test("config store: env fallback, config override, token never exposed, clear to
     assert.equal(view2.t3.tokenSource, "config");
     assert.equal(view2.t3.endpointSource, "config");
     assert.equal(view2.waitTimeoutMs, 12345);
-    // config file is private to the user
-    const stat = fs.statSync(store.configFile);
-    assert.equal(stat.mode & 0o777, 0o600);
+    // config file is private to the user on POSIX. Windows does not honor
+    // chmod bits; its actual access control is governed by NTFS ACLs instead.
+    if (process.platform !== "win32") {
+      const stat = fs.statSync(store.configFile);
+      assert.equal(stat.mode & 0o777, 0o600);
+    }
 
     // Empty token does not overwrite existing token.
     store.save({ projectId: "proj-9", t3Token: "" });

@@ -2,12 +2,19 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createConfigStore } from "./lib/config.mjs";
 import { createEngine, EngineError } from "./lib/engine.mjs";
 import { T3Bridge } from "./lib/t3-bridge.mjs";
 import { MockBridge } from "./lib/mock-bridge.mjs";
 import { createTaskRunner } from "./lib/runner.mjs";
+import {
+  checkResumeOwnership,
+  clearApprovalResume,
+  readApprovalResume,
+  writeApprovalResume,
+} from "./lib/dispatch-state.mjs";
 import { listRoleFiles, loadTemplates } from "./lib/templates.mjs";
 import {
   CONSOLE_ROOT,
@@ -21,7 +28,6 @@ import {
   registryPathOf,
   relativeToWorkspace,
   resolveInsideWorkspace,
-  saveRegistry,
   summarizeState,
   taskDirOf,
   taskStatePath,
@@ -202,6 +208,7 @@ export function createConsoleServer(options = {}) {
       events: readEvents(root, taskId, 250),
       running: runner.isRunning(taskId),
       parent_wait: parentWait,
+      pending_resume: state.approval?.pending ? null : readApprovalResume(taskDir),
       workspaceRoot: root,
       warning: status?.warning || null,
     };
@@ -271,9 +278,45 @@ export function createConsoleServer(options = {}) {
     const { root, taskDir, state } = requireTask(taskId);
     if (!state.approval?.pending) throw new HttpError(400, "当前没有待审批事项");
     const approval = state.approval;
+    const config = configStore.load();
+    const step = approval.step
+      ? (state.steps || []).find((s) => s.id === approval.step)
+      : null;
+
+    let pendingResume = null;
+    if (decision === "approved" && step && step.status === "RUNNING") {
+      if (config.mode === "t3") getBridge("t3");
+      const registry = ensureRegistryInitialized(root);
+      const ownership = checkResumeOwnership({
+        taskId,
+        taskDir,
+        step,
+        registryEntry: registry.employees[step.employee],
+      });
+      if (!ownership.ok) {
+        throw new HttpError(
+          409,
+          `无法批准并继续：${ownership.reason}。请先核对员工线程，或拒绝该审批后重置步骤`,
+        );
+      }
+      pendingResume = writeApprovalResume(taskDir, {
+        decision_id: randomUUID(),
+        task_id: taskId,
+        step_id: step.id,
+        employee: step.employee,
+        attempt: step.attempt,
+        dispatch_id: ownership.dispatch.dispatch_id || null,
+        thread_id: ownership.threadId,
+        note,
+        approved_at: nowIso(),
+        status: "pending",
+      });
+    }
+
     try {
       await engine.resolveApproval(root, taskDir, { decision, note });
     } catch (error) {
+      if (pendingResume) clearApprovalResume(taskDir);
       throw new HttpError(400, error.message);
     }
     appendEvent(
@@ -285,54 +328,33 @@ export function createConsoleServer(options = {}) {
     );
 
     if (decision === "rejected") {
+      clearApprovalResume(taskDir);
       const detail = await taskDetail(taskId);
       return { ok: true, decision, resumed: false, task: detail.task, warning: null };
     }
 
     let resumed = false;
     let warning = null;
-    const config = configStore.load();
     const updated = readJson(taskStatePath(root, taskId), "STATE.json");
-    const step = approval.step
-      ? (updated.steps || []).find((s) => s.id === approval.step)
-      : null;
     try {
-      if (step && step.status === "RUNNING") {
-        if (config.mode === "t3") getBridge("t3");
-        const bridge = getBridge(config.mode);
-        const registry = ensureRegistryInitialized(root);
-        const entry = registry.employees[step.employee];
-        const threadId = entry ? entry.threadId || entry.thread_id : null;
-        if (!entry || entry.status !== "active" || !threadId) {
-          throw new Error(`员工 ${step.employee} 没有可用的 active 线程，无法发送恢复指令`);
-        }
-        const message = [
-          `用户已批准审批请求（备注：${note || "同意继续"}）。`,
-          `请继续完成当前步骤 ${step.id}（task_id: ${taskId}），遵守你的角色规范与步骤输出/验收要求。`,
-          "结束时仍严格回复四行协议：STATUS / ARTIFACT / SUMMARY / NEXT_ACTION（总长度 ≤200 字）。",
-        ].join("\n");
-        await bridge.send({ threadId, message, freshContext: false });
-        entry.threadId = threadId;
-        entry.status = "active";
-        entry.last_used_at = nowIso();
-        entry.last_task_id = taskId;
-        saveRegistry(root, registry);
-        appendEvent(root, taskId, "info", `已向员工 ${step.employee} 发送审批通过后的恢复指令`, {
-          stepId: step.id,
-          threadId,
-        });
-      }
       if (updated.status === "RUNNING") {
         if (runner.isRunning(taskId)) await runner.waitForIdle(taskId);
-        runner.start(taskId);
-        resumed = true;
+        const startResult = runner.start(taskId);
+        resumed = Boolean(startResult.started || startResult.alreadyRunning);
       }
     } catch (error) {
-      warning = `审批已批准，但自动恢复失败: ${error.message}`;
-      appendEvent(root, taskId, "error", warning, { stepId: step?.id || null });
+      warning = `审批已批准，但自动推进启动失败: ${error.message}`;
+      appendEvent(root, taskId, "error", warning, { stepId: approval.step || null });
     }
     const detail = await taskDetail(taskId);
-    return { ok: true, decision, resumed, task: detail.task, warning };
+    return {
+      ok: true,
+      decision,
+      resumed,
+      warning,
+      pending_resume: detail.pending_resume,
+      task: detail.task,
+    };
   }
 
   async function resetTask(taskId, body) {
@@ -356,6 +378,10 @@ export function createConsoleServer(options = {}) {
           resetRetries: Boolean(body.resetRetries),
         },
       );
+      const pending = readApprovalResume(taskDir);
+      if (pending && (pending.step_id === step || body.resetDependents || (res.reset_steps || []).includes(pending.step_id))) {
+        clearApprovalResume(taskDir);
+      }
     } catch (error) {
       throw new HttpError(400, error.message);
     }

@@ -1,0 +1,160 @@
+{
+  "ok": true,
+  "live": true,
+  "startedAt": "2026-12-24T02:27:50.786Z",
+  "environment": {
+    "serverVersion": "0.1.17",
+    "environmentId": "878b22cb-7a14-4cca-9fc9-f445d48f77a4",
+    "currentThreadId": "9ec4da2c-277b-406d-9a34-f8a9fd9d7ec4",
+    "projectId": "5e7743a2-e2ac-4ca4-bc51-67b066fe550c"
+  },
+  "workspaceKept": false,
+  "cases": [
+    {
+      "id": "connection",
+      "status": "PASS",
+      "durationMs": 324,
+      "evidence": {
+        "serverVersion": "0.1.17",
+        "environmentId": "878b22cb-7a14-4cca-9fc9-f445d48f77a4",
+        "currentThreadId": "9ec4da2c-277b-406d-9a34-f8a9fd9d7ec4",
+        "projectId": "5e7743a2-e2ac-4ca4-bc51-67b066fe550c",
+        "label": "wonghiu"
+      }
+    },
+    {
+      "id": "bootstrap",
+      "status": "PASS",
+      "durationMs": 44,
+      "evidence": {
+        "created": [
+          ".agent-flow/templates/EMPLOYEES.json",
+          ".agent-flow/templates/HANDOFF.md",
+          ".agent-flow/templates/PLAN.json",
+          ".agent-flow/templates/STATE.json",
+          ".agent-flow/.gitignore",
+          ".agents/roles/analyst.md",
+          ".agents/roles/backend-dev.md",
+          ".agents/roles/designer.md",
+          ".agents/roles/frontend-dev.md",
+          ".agents/roles/implementer.md",
+          ".agents/roles/reviewer.md",
+          ".agents/roles/tester.md",
+          ".agent-flow/employees.json"
+        ],
+        "roleFile": ".agents/roles/smoke-worker.md"
+      }
+    },
+    {
+      "id": "single-step-real-handoff",
+      "status": "PASS",
+      "durationMs": 21754,
+      "evidence": {
+        "taskId": "live-single",
+        "stepStatus": "PASS",
+        "attempt": 1,
+        "dispatchId": "0ead32b3-4457-43c0-9e9a-80ed76312a82",
+        "artifact": ".agent-flow/live-single/handoffs/single.md",
+        "artifactBytes": 18,
+        "threadId": "mcp:22a1357a-4848-4780-8856-ba3515308104",
+        "link": "[员工-smoke-worker（冒烟员工）](t3-thread://v2/878b22cb-7a14-4cca-9fc9-f445d48f77a4/mcp:22a1357a-4848-4780-8856-ba3515308104)"
+      }
+    },
+    {
+      "id": "thread-read-shape",
+      "status": "PASS",
+      "durationMs": 167,
+      "evidence": {
+        "rawKeys": [
+          "thread",
+          "recentRuns",
+          "items",
+          "nextPosition",
+          "hasMore"
+        ],
+        "itemCount": 2,
+        "assistantCount": 1,
+        "sampleAssistantKeys": [
+          "position",
+          "visibility",
+          "sourceThreadId",
+          "itemId",
+          "runId",
+          "messageId",
+          "createdBy",
+          "creationSource",
+          "type",
+          "status",
+          "title",
+          "text",
+          "textTruncated",
+          "updatedAt"
+        ],
+        "allAssistantsHaveNumericPosition": true,
+        "protocolOk": true,
+        "protocolStatus": "PASS"
+      }
+    },
+    {
+      "id": "cross-task-thread-reuse",
+      "status": "PASS",
+      "durationMs": 20340,
+      "evidence": {
+        "taskId": "live-reuse",
+        "threadId": "mcp:22a1357a-4848-4780-8856-ba3515308104",
+        "threadIdBefore": "mcp:22a1357a-4848-4780-8856-ba3515308104",
+        "threadReused": true,
+        "lastTaskId": "live-reuse",
+        "artifact": ".agent-flow/live-reuse/handoffs/reuse.md"
+      }
+    },
+    {
+      "id": "pause-then-reuse-must-block-resume",
+      "status": "PASS",
+      "durationMs": 46309,
+      "evidence": {
+        "taskA": "live-pause-a",
+        "taskB": "live-pause-b",
+        "pausedStepStatus": "RUNNING",
+        "threadId": "mcp:68dc477b-fec5-4715-a618-d2b7848a634e",
+        "taskBStatus": "DONE",
+        "resumedTaskStatus": "BLOCKED",
+        "resumedStepStatus": "BLOCKED",
+        "lastError": "控制台自动化执行异常: 恢复步骤 pause-a 前核对失败：员工 smoke-pauser 的线程最近用于任务 live-pause-b，任务 live-pause-a 暂停期间可能已产生其他任务的回传，无法确认步骤 pause-a 的归属"
+      }
+    },
+    {
+      "id": "plan-replace-cascade",
+      "status": "PASS",
+      "durationMs": 1008,
+      "evidence": {
+        "taskId": "live-single",
+        "planVersion": 2,
+        "stepStatus": "PENDING",
+        "contextPolicy": "checkpoint",
+        "changedStepIds": [
+          "handoff"
+        ],
+        "invalidatedStepIds": [],
+        "preservedStepIds": []
+      }
+    },
+    {
+      "id": "approval-continuation",
+      "status": "PASS",
+      "durationMs": 27374,
+      "evidence": {
+        "taskId": "live-approval",
+        "stepStatus": "PASS",
+        "attempt": 1,
+        "approvalDecision": "approved",
+        "artifact": ".agent-flow/live-approval/handoffs/approval.md",
+        "eventContinuation": true
+      }
+    }
+  ],
+  "notCovered": [
+    "真实 parent_not_active 恢复：需要父线程 run 失活后重新激活，未在单次脚本内人为制造；由 tests/approval-recovery.test.mjs 与 tests/parent-recovery.test.mjs 覆盖"
+  ],
+  "finishedAt": "2026-12-24T02:29:49.391Z"
+}

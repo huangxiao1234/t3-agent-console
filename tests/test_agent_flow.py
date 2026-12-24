@@ -270,6 +270,109 @@ class AgentFlowCliTests(unittest.TestCase):
         ready = self.cli_json("ready", "--task-dir", self.task_dir)
         self.assertEqual({s["id"] for s in ready["ready"]}, {"b", "c"})
 
+    def test_plan_replace_invalidates_downstream_but_keeps_independent_branch(self):
+        employees = self.plan_employees()
+        plan_v1 = {
+            "employees": employees,
+            "steps": [
+                {"id": "a", "employee": "analyst", "depends_on": [], "instructions": "v1", "context_policy": "fresh"},
+                {"id": "b", "employee": "backend", "depends_on": ["a"]},
+                {"id": "c", "employee": "frontend", "depends_on": []},
+                {"id": "d", "employee": "reviewer", "depends_on": ["b", "c"]},
+            ],
+        }
+        self.init_task(plan_v1)
+        for step_id in ("a", "b", "c", "d"):
+            self.cli_json("start", "--task-dir", self.task_dir, "--step", step_id)
+            self.cli_json(
+                "finish", "--task-dir", self.task_dir, "--step", step_id,
+                "--result", "PASS", "--summary", f"{step_id} ok",
+            )
+        self.assertEqual(self.state()["status"], "DONE")
+
+        plan_v2 = json.loads(json.dumps(plan_v1))
+        plan_v2["steps"][0]["context_policy"] = "checkpoint"
+        plan_v2_path = write_json(self.tmp / "plan-cascade.json", plan_v2)
+        out = self.cli_json(
+            "plan", "--task-dir", self.task_dir, "--plan", plan_v2_path, "--replace"
+        )
+        self.assertEqual(out["task_status"], "RUNNING")
+        state = self.state()
+        by_id = {s["id"]: s for s in state["steps"]}
+        self.assertEqual(by_id["a"]["status"], "PENDING")
+        self.assertEqual(by_id["a"]["context_policy"], "checkpoint")
+        self.assertEqual(by_id["b"]["status"], "PENDING", "downstream of changed a must reset")
+        self.assertEqual(by_id["d"]["status"], "PENDING", "join step downstream of changed a must reset")
+        self.assertEqual(by_id["c"]["status"], "PASS", "independent branch must keep progress")
+        self.assertEqual(by_id["c"]["attempt"], 1)
+        history = state["plan_history"][-1]
+        self.assertEqual(history["changed_step_ids"], ["a"])
+        self.assertEqual(sorted(history["invalidated_step_ids"]), ["b", "d"])
+        self.assertIn("c", history["preserved_step_ids"])
+        reset_history = [h["step_id"] for h in state["history"] if h["result"] == "RESET"]
+        self.assertEqual(sorted(reset_history), ["a", "b", "d"])
+        ready = self.cli_json("ready", "--task-dir", self.task_dir)
+        self.assertEqual([s["id"] for s in ready["ready"]], ["a"])
+        self.assertEqual(run_cli("validate", "--task-dir", self.task_dir).returncode, 0)
+
+    def test_plan_replace_budget_only_change_keeps_progress(self):
+        plan_v1 = {
+            "employees": self.plan_employees(),
+            "steps": [
+                {"id": "a", "employee": "analyst", "depends_on": [], "max_retries": 1},
+                {"id": "b", "employee": "backend", "depends_on": ["a"], "max_retries": 1},
+            ],
+        }
+        self.init_task(plan_v1)
+        for step_id in ("a", "b"):
+            self.cli_json("start", "--task-dir", self.task_dir, "--step", step_id)
+            self.cli_json(
+                "finish", "--task-dir", self.task_dir, "--step", step_id,
+                "--result", "PASS", "--summary", f"{step_id} ok",
+            )
+        self.assertEqual(self.state()["status"], "DONE")
+        plan_v2 = json.loads(json.dumps(plan_v1))
+        plan_v2["steps"][0]["max_retries"] = 3
+        plan_v2_path = write_json(self.tmp / "plan-budget.json", plan_v2)
+        out = self.cli_json(
+            "plan", "--task-dir", self.task_dir, "--plan", plan_v2_path, "--replace"
+        )
+        self.assertEqual(out["task_status"], "DONE")
+        state = self.state()
+        by_id = {s["id"]: s for s in state["steps"]}
+        self.assertEqual(by_id["a"]["status"], "PASS")
+        self.assertEqual(by_id["a"]["attempt"], 1)
+        self.assertEqual(by_id["a"]["max_retries"], 3)
+        self.assertEqual(by_id["b"]["status"], "PASS")
+        history = state["plan_history"][-1]
+        self.assertEqual(history["budget_updated_step_ids"], ["a"])
+        self.assertEqual(history["changed_step_ids"], [])
+        self.assertEqual(history["invalidated_step_ids"], [])
+
+    def test_finish_rejects_stale_dispatch_id(self):
+        plan = {"steps": [{"id": "a", "employee": "dev", "depends_on": []}]}
+        self.init_task(plan)
+        started = self.cli_json(
+            "start", "--task-dir", self.task_dir, "--step", "a", "--dispatch-id", "dispatch-1"
+        )
+        self.assertEqual(started["dispatch_id"], "dispatch-1")
+        stale = run_cli(
+            "finish", "--task-dir", self.task_dir, "--step", "a",
+            "--result", "PASS", "--summary", "stale reply", "--dispatch-id", "dispatch-old",
+        )
+        self.assertEqual(stale.returncode, 2)
+        self.assertIn("派发 ID 不匹配", stale.stderr)
+        state = self.state()
+        self.assertEqual(state["steps"][0]["status"], "RUNNING")
+        self.assertEqual(state["history"], [])
+        done = self.cli_json(
+            "finish", "--task-dir", self.task_dir, "--step", "a",
+            "--result", "PASS", "--summary", "fresh reply", "--dispatch-id", "dispatch-1",
+        )
+        self.assertTrue(done["done"])
+        self.assertEqual(self.state()["history"][-1]["dispatch_id"], "dispatch-1")
+        self.assertEqual(run_cli("validate", "--task-dir", self.task_dir).returncode, 0)
+
     def test_plan_validation_rejects_cycles_missing_deps_and_undeclared_employees(self):
         cases = [
             {"steps": [{"id": "a", "employee": "x", "depends_on": ["b"]},

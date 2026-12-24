@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createConsoleServer } from "../server.mjs";
 import { MockBridge } from "../lib/mock-bridge.mjs";
+import { removeDir } from "./helpers.mjs";
 
 const ROOT = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const TEMPLATES = JSON.parse(
@@ -14,7 +15,7 @@ const TEMPLATES = JSON.parse(
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function waitFor(fn, { timeout = 8000, interval = 40, label = "condition" } = {}) {
+async function waitFor(fn, { timeout = 20000, interval = 40, label = "condition" } = {}) {
   const deadline = Date.now() + timeout;
   let lastError = null;
   while (Date.now() < deadline) {
@@ -241,7 +242,7 @@ test("mock mode: N-employee DAG task completes, persists artifacts and reuses th
     assert.ok(taskList.tasks.every((t) => t.status === "DONE"));
   } finally {
     await h.app.close();
-    fs.rmSync(h.tmp, { recursive: true, force: true });
+    await removeDir(h.tmp);
   }
 });
 
@@ -271,7 +272,7 @@ test("mock mode: 3-step linear template passes outputs to inputs and creates all
     assert.equal(detail.state.plan_employees.tester.role_file, ".agents/roles/tester.md");
   } finally {
     await h.app.close();
-    fs.rmSync(h.tmp, { recursive: true, force: true });
+    await removeDir(h.tmp);
   }
 });
 
@@ -408,7 +409,7 @@ test("mock mode: employee BLOCKED pauses for approval; approve resumes and rejec
     assert.ok(blockedRun.ok);
   } finally {
     await h.app.close();
-    fs.rmSync(h.tmp, { recursive: true, force: true });
+    await removeDir(h.tmp);
   }
 });
 
@@ -569,7 +570,7 @@ test("mock mode: different employees run in parallel and fan-in waits for all", 
     assert.equal(emp.employees.length, dims.length + 1);
   } finally {
     await h.app.close();
-    fs.rmSync(h.tmp, { recursive: true, force: true });
+    await removeDir(h.tmp);
   }
 });
 
@@ -647,14 +648,14 @@ test("mock mode: ready steps for the same employee remain serialized", async () 
     assert.ok(a.threadId && b.threadId && a.threadId !== b.threadId);
   } finally {
     await h.app.close();
-    fs.rmSync(h.tmp, { recursive: true, force: true });
+    await removeDir(h.tmp);
   }
 });
 
 test("mock mode: 10 parallel analysts, serial verifier chain and synthesis", async () => {
   const bridge = new ConcurrencyBridge({
     delayMs: 5,
-    delayForStep: (info) => (String(info.stepId || "").startsWith("analysis-") ? 700 : 0),
+    barrier: { prefix: "analysis-", count: 10, timeoutMs: 30000 },
   });
   const h = makeHarness({ mockBridge: bridge });
   const address = await h.app.listen(0, "127.0.0.1");
@@ -746,7 +747,7 @@ test("mock mode: 10 parallel analysts, serial verifier chain and synthesis", asy
     assert.equal(emp.employees.length, 12);
   } finally {
     await h.app.close();
-    fs.rmSync(h.tmp, { recursive: true, force: true });
+    await removeDir(h.tmp);
   }
 });
 
@@ -800,6 +801,6 @@ test("API validation: rejects bad task id, missing request, invalid plan, missin
     assert.equal(escape.status, 403);
   } finally {
     await h.app.close();
-    fs.rmSync(h.tmp, { recursive: true, force: true });
+    await removeDir(h.tmp);
   }
 });

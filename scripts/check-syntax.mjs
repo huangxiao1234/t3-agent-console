@@ -3,8 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { resolvePython } from "../lib/python.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const python = resolvePython();
 const SKIP_DIRS = new Set([".git", "node_modules", ".data", ".agent-flow", ".agents", "knowledge", "__pycache__"]);
 const files = [];
 function walk(dir) {
@@ -30,7 +32,7 @@ for (const file of jsFiles) {
 for (const file of pyFiles) {
   try {
     execFileSync(
-      process.env.PYTHON || "python3",
+      python,
       ["-c", "import sys; compile(open(sys.argv[1], encoding='utf-8').read(), sys.argv[1], 'exec')", file],
       { stdio: "pipe" },
     );

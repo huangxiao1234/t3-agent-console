@@ -12,7 +12,7 @@
 | L3 README mock E2E | 独立进程 `server.mjs` + 外部临时 workspace/data + 内容团队 4 角色/4 步串行自定义模板 → DONE、产物、员工注册、线程复用、经验包、clone 仓不污染 | `npm run test:e2e`（`tests/e2e-readme-mock.test.mjs`） | 每次改动/CI |
 | L4 CLI 子进程 | `employee-memory.mjs` 的 `--workspace`/`AGENT_FLOW_WORKSPACE`/`AGENT_CONSOLE_WORKSPACE`/cwd 四入口一致、show/preview/knowledge；`host-watch --help` | `npm run test:cli`（`tests/cli.test.mjs`） | 每次改动/CI static job |
 | L5 并发与父线程自愈 | 跨进程文件锁串行/陈旧锁回收；`parent_not_active` launch/wait/read 自动暂停重试、deadline 顺延、sidecar 清理 | `tests/fs-lock.test.mjs`、`tests/parent-recovery.test.mjs` | 每次改动/CI |
-| L6 受控真实 T3 smoke | `/api/t3/test` 连接、真实 `t3_thread_launch → wait → read → PASS` 一步 handoff smoke（脱敏） | 手动/独立 self-hosted job（需 `T3_ACP_MCP_ENDPOINT`/`T3_ACP_MCP_AUTHORIZATION`） | 发布前/改动 MCP/行生命周期时 |
+| L6 受控真实 T3 smoke | `/api/t3/test` 连接、真实单步 handoff、跨任务线程复用、暂停后跨任务复用阻塞恢复、计划替换级联、审批续发；**会创建真实员工线程并消耗模型调用** | `AGENT_CONSOLE_LIVE_T3=1 npm run smoke:t3`（需在 T3 Code 线程环境运行，继承 `T3_ACP_MCP_ENDPOINT`/`T3_ACP_MCP_AUTHORIZATION`；默认跳过） | 发布前/改动 MCP/行生命周期时 |
 | L7 真机只读验证 | 在研究/真机环境按角色规范只读采集，归档原始证据；不进入 console 单测/普通 PR 门禁 | 研究任务/独立 lab | 按项目/发布需要 |
 
 ## 2. 当前测试文件与覆盖
@@ -22,12 +22,16 @@
 - `tests/employee-memory.test.mjs`：经验包/知识 Top-k/上下文策略/runner 注入归档。
 - `tests/fs-lock.test.mjs`：文件锁串行/错误释放/死进程与过期锁回收。
 - `tests/parent-recovery.test.mjs`：`parent_not_active` launch/wait/read 自愈、host-watch help。
+- `tests/dispatch-safety.test.mjs`：派发 ID/回传归属；暂停后员工被其他任务复用、旧版无派发记录、同任务正常恢复。
+- `tests/approval-recovery.test.mjs`：审批续发 `parent_not_active` 重试、审批与员工线程归属冲突拒绝。
+- `tests/plan-replace.test.mjs`：计划替换级联失效、独立分支保留、完全相同计划保留进度。
+- `tests/frontend-draft.test.mjs`：前端模板往返保留 `context_policy` 与省略的 `max_retries`。
 - `tests/runner-race.test.mjs`：ready 陈旧空结果竞态重查。
 - `tests/runner-output.test.mjs`：计划 outputs 必须工作区内相对路径；缺产物 FAIL/BLOCKED；越界 artifact 拒绝。
 - `tests/cli.test.mjs`：employee-memory CLI 四入口与知识检索；host-watch help。
 - `tests/e2e-readme-mock.test.mjs`：独立进程 README 内容团队 4 步 mock E2E + 线程复用 + 经验包 + repo 不污染。
 - `tests/docs-contract.test.mjs`：资产清单/无定制/README/API/CLI/CI 契约。
-- `tests/test_agent_flow.py`：引擎 DAG/重试/审批/reset/SKIP/context_policy/注册表校验/输出路径校验。
+- `tests/test_agent_flow.py`：引擎 DAG/重试/审批/reset/SKIP/context_policy/计划替换级联失效/派发 ID 校验/注册表校验/输出路径校验。
 
 ## 3. CI 与本地门禁
 
@@ -45,7 +49,7 @@
 - [ ] 改动若涉及 `lib/runner.mjs`/`t3-bridge.mjs`/`fs-lock.mjs`/`engine/agent_flow.py`：对应单元/集成/E2E 已同步更新并通过；
 - [ ] 若改 `scripts/*.mjs` 参数/环境变量：`tests/cli.test.mjs` 与 README/docs 同步；
 - [ ] 若改模板/角色/工作区解耦：`tests/docs-contract.test.mjs` 资产清单与无定制扫描通过；
-- [ ] 若改 MCP/父线程/托管：`tests/parent-recovery.test.mjs` 通过，发布前按可用的真实 T3 smoke 验收；
+- [ ] 若改 MCP/父线程/托管：`tests/parent-recovery.test.mjs` 通过，发布前按可用的真实 T3 smoke 验收；固定脚本为 `AGENT_CONSOLE_LIVE_T3=1 npm run smoke:t3`（可用 `AGENT_CONSOLE_SMOKE_REPORT=...`/`--report <path>` 保存脱敏结果，`--keep` 保留临时工作区）
 - [ ] 若改前端 `public/**`：语法检查通过，并按需手工/后续 Playwright 验证新建向导、任务详情、审批、文件预览；
 - [ ] 确认 tracked 文件未混入 `.agent-flow/.agents/knowledge/.data` 或研究/项目定制资产；
 - [ ] 发布/打 tag 前在全新临时目录 clone 运行 `npm run verify` 并按 README 快速开始做一次 mock/真实对话验收（真实 T3/真机项标 `[BOUND]` 或留证据）。
