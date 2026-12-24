@@ -4,6 +4,8 @@
 
 ## 1. 测试分层
 
+`npm run test:node` 同时运行最多两个测试文件。多个集成测试会各自启动控制台和 Python 子进程，限制文件并发可以减少资源争用。单个 DAG 内的并行派发、十员工屏障和原有超时断言保持不变。
+
 | 层级 | 测试内容 | 命令/文件 | 何时跑 |
 | --- | --- | --- | --- |
 | L0 静态/资产/文档契约 | 自动发现全仓 JS/MJS `node --check` + Python compile；3 内置模板 / 7 基础角色；tracked 文件无 `.agent-flow/.agents/.data/knowledge`；代码/资产无定制化关键词；README 快速开始与 API/CLI/CI 契约 | `npm run check`、`npm run test:docs`（`tests/docs-contract.test.mjs`） | pre-commit、CI static job、每次上库 |
