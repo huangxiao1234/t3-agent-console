@@ -396,7 +396,8 @@ function templateToDraft(tpl) {
     inputs: Array.isArray(s.inputs) ? [...s.inputs] : [],
     outputs: Array.isArray(s.outputs) ? [...s.outputs] : [],
     acceptance: Array.isArray(s.acceptance) ? [...s.acceptance] : [],
-    max_retries: s.max_retries ?? 2,
+    max_retries: s.max_retries,
+    context_policy: s.context_policy && s.context_policy !== "auto" ? s.context_policy : "",
   }));
   return { employees, steps, templateId: tpl.id };
 }
@@ -416,6 +417,7 @@ function blankDraft() {
         outputs: [".agent-flow/<task_id>/handoffs/implement.md"],
         acceptance: ["相关测试通过并写入交接文档"],
         max_retries: 2,
+        context_policy: "",
       },
     ],
   };
@@ -870,6 +872,18 @@ function renderTaskDetailPage() {
     ? `<div class="banner warn">${icon("alert")}<div><div class="banner-title">提示</div><div class="banner-text">${esc(detail.warning)}</div></div></div>`
     : "";
 
+  const pendingResume = detail.pending_resume;
+  const pendingResumeMessage = pendingResume
+    ? pendingResume.status === "sent"
+      ? `已向员工发送恢复指令，等待步骤 ${pendingResume.step_id} 回传`
+      : pendingResume.status === "sending"
+        ? `步骤 ${pendingResume.step_id} 的恢复指令发送状态待核对，请检查员工线程`
+        : `等待自动发送步骤 ${pendingResume.step_id} 的恢复指令${pendingResume.last_error ? `（上次失败：${pendingResume.last_error}）` : ""}`
+    : "";
+  const pendingResumeHtml = pendingResume
+    ? `<div class="banner warn">${icon("alert")}<div><div class="banner-title">审批已批准</div><div class="banner-text">${esc(pendingResumeMessage)}</div></div></div>`
+    : "";
+
   const stepCards = steps
     .map((step, idx) => {
       const outputs = step.outputs || [];
@@ -981,7 +995,7 @@ function renderTaskDetailPage() {
         }
       </div>
     </div>
-    ${approvalHtml}${errorHtml}${warningHtml}
+    ${approvalHtml}${pendingResumeHtml}${errorHtml}${warningHtml}
     <div class="detail-metrics">
       <div class="metric-card">
         <div class="metric-label">步骤进度</div>
@@ -1230,12 +1244,23 @@ function renderNewTaskPage() {
       .map((emp) => `<option value="${esc(emp.id)}" ${emp.id === selected ? "selected" : ""}>${esc(emp.id)}${emp.name && emp.name !== emp.id ? ` · ${esc(emp.name)}` : ""}</option>`)
       .join("");
 
-  const stepEditors = draft.steps
+      const stepEditors = draft.steps
     .map((step, idx) => {
       const depChips = draft.steps
         .filter((other) => other.id !== step.id)
         .map(
           (other) => `<label class="check-chip"><input type="checkbox" data-step-index="${idx}" data-step-deps="1" value="${esc(other.id)}" ${step.depends_on.includes(other.id) ? "checked" : ""}/>${esc(other.id)}</label>`,
+        )
+        .join("");
+      const policyOptions = [
+        ["", "auto（默认）"],
+        ["resume", "resume（复用上下文）"],
+        ["fresh", "fresh（新上下文 + 经验）"],
+        ["checkpoint", "checkpoint（压缩检查点）"],
+      ]
+        .map(
+          ([value, label]) =>
+            `<option value="${value}" ${(step.context_policy || "") === value ? "selected" : ""}>${label}</option>`,
         )
         .join("");
       return `
@@ -1265,7 +1290,11 @@ function renderNewTaskPage() {
           </div>
           <div class="field">
             <label>最大重试次数 max_retries</label>
-            <input class="input input-sm" type="number" min="0" step="1" value="${esc(step.max_retries)}" data-step-index="${idx}" data-step-field="max_retries" />
+            <input class="input input-sm" type="number" min="0" step="1" value="${esc(step.max_retries ?? "")}" placeholder="留空继承任务默认" data-step-index="${idx}" data-step-field="max_retries" />
+          </div>
+          <div class="field">
+            <label>上下文策略 context_policy</label>
+            <select class="input input-sm" data-step-index="${idx}" data-step-field="context_policy">${policyOptions}</select>
           </div>
         </div>
         <div class="field" style="margin-top:10px">
@@ -1411,8 +1440,17 @@ function validateDraft(draft) {
     if (stepIds.has(step.id)) errors.push(`步骤 ID 重复：${step.id}`);
     stepIds.add(step.id);
     if (!empIds.has(step.employee)) errors.push(`步骤 ${step.id || "(空)"} 引用了不存在的员工：${step.employee || "(空)"}`);
-    if (!Number.isInteger(Number(step.max_retries)) || Number(step.max_retries) < 0) {
-      errors.push(`步骤 ${step.id || "(空)"} 的 max_retries 必须是非负整数`);
+    if (
+      step.max_retries !== undefined &&
+      step.max_retries !== null &&
+      step.max_retries !== ""
+    ) {
+      if (!Number.isInteger(Number(step.max_retries)) || Number(step.max_retries) < 0) {
+        errors.push(`步骤 ${step.id || "(空)"} 的 max_retries 必须是非负整数，或留空继承任务默认`);
+      }
+    }
+    if (step.context_policy && !["auto", "resume", "fresh", "checkpoint"].includes(step.context_policy)) {
+      errors.push(`步骤 ${step.id || "(空)"} 的 context_policy 非法：${step.context_policy}`);
     }
   }
   for (const step of draft.steps) {
@@ -1452,17 +1490,28 @@ function draftToPlan(draft) {
       role_file: (emp.role_file || `.agents/roles/${id}.md`).trim(),
     };
   }
-  const steps = draft.steps.map((step) => ({
-    id: (step.id || "").trim(),
-    title: (step.title || step.id || "").trim(),
-    employee: step.employee,
-    depends_on: [...(step.depends_on || [])],
-    instructions: step.instructions || "",
-    inputs: splitLines(step.inputs),
-    outputs: splitLines(step.outputs),
-    acceptance: splitLines(step.acceptance),
-    max_retries: Number(step.max_retries) || 0,
-  }));
+  const steps = draft.steps.map((step) => {
+    const out = {
+      id: (step.id || "").trim(),
+      title: (step.title || step.id || "").trim(),
+      employee: step.employee,
+      depends_on: [...(step.depends_on || [])],
+      instructions: step.instructions || "",
+      inputs: splitLines(step.inputs),
+      outputs: splitLines(step.outputs),
+      acceptance: splitLines(step.acceptance),
+    };
+    if (
+      step.max_retries !== undefined &&
+      step.max_retries !== null &&
+      step.max_retries !== "" &&
+      Number.isFinite(Number(step.max_retries))
+    ) {
+      out.max_retries = Number(step.max_retries);
+    }
+    if (step.context_policy) out.context_policy = step.context_policy;
+    return out;
+  });
   return { description: "由 T3 Agent Console 创建", employees, steps };
 }
 
@@ -1540,7 +1589,7 @@ function bindNewTaskEvents() {
       if (field === "inputs" || field === "outputs" || field === "acceptance") {
         step[field] = splitLines(t.value);
       } else if (field === "max_retries") {
-        step.max_retries = t.value === "" ? 0 : Number(t.value);
+        step.max_retries = t.value === "" ? undefined : Number(t.value);
       } else {
         step[field] = t.value;
       }
@@ -1564,6 +1613,12 @@ function bindNewTaskEvents() {
       bindNewTaskEvents();
       updateNewTaskPreview();
       fillIcons($("#view"));
+      return;
+    }
+    if (t.matches("[data-step-field='context_policy']")) {
+      const idx = Number(t.dataset.stepIndex);
+      if (draft.steps[idx]) draft.steps[idx].context_policy = t.value;
+      updateNewTaskPreview();
       return;
     }
     if (t.matches("[data-step-field='employee']")) {

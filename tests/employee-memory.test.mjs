@@ -111,6 +111,49 @@ test("employee memory: inbox experience card, fallback summary, dedupe and promp
   }
 });
 
+test("mock experience is tagged and excluded from real-mode memory injection", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "emp-mem-mock-"));
+  try {
+    recordEmployeeExperience(tmp, "analyst", {
+      task_id: "mock-task",
+      step_id: "mock-step",
+      title: "模拟任务",
+      summary: "演示模式占位结论",
+      mock: true,
+    });
+    recordEmployeeExperience(tmp, "analyst", {
+      task_id: "real-task",
+      step_id: "real-step",
+      title: "真实任务",
+      summary: "真实结论",
+    });
+    const all = readEmployeeMemory(tmp, "analyst", {
+      maxPlaybookChars: 9999,
+      maxMemoryChars: 9999,
+      maxTaskIndexChars: 9999,
+    });
+    assert.match(all.memory, /演示模式占位结论/);
+    assert.match(all.taskIndex, /\[mock\]/);
+    assert.match(all.memory, /真实结论/);
+
+    const realOnly = readEmployeeMemory(tmp, "analyst", {
+      maxPlaybookChars: 9999,
+      maxMemoryChars: 9999,
+      maxTaskIndexChars: 9999,
+      excludeMock: true,
+    });
+    assert.doesNotMatch(realOnly.memory, /演示模式占位结论/);
+    assert.doesNotMatch(realOnly.taskIndex, /mock-task/);
+    assert.match(realOnly.memory, /真实结论/);
+    assert.match(realOnly.taskIndex, /real-task/);
+    const prompt = formatEmployeeMemoryForPrompt(tmp, "analyst", { excludeMock: true });
+    assert.doesNotMatch(prompt, /演示模式占位结论/);
+    assert.match(prompt, /真实结论/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("knowledge top-k retrieval returns relevant summaries and respects char cap", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kb-topk-"));
   try {

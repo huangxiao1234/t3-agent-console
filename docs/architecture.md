@@ -197,6 +197,7 @@ sequenceDiagram
 - Runner 不因为 `t3_thread_wait` 超时或回传格式错误重建线程；只有 `t3_thread_send` 明确抛错且当前流程按异常阻塞后，由用户修复/重试。
 - 同一任务内，**不同员工的 ready 步骤可并行派发**：Runner 每轮取出全部 ready 步骤，按 employee 去重（同一员工线程仍串行，引擎 `start` 也会拒绝同员工并发），并发执行 `launch/send → wait/read → finish` 的等待与回传流程；不同员工线程同时处于运行中，fan-in 步骤会等其全部依赖 PASS 后才就绪。
 - 并发安全：Runner 用每任务互斥队列串行化所有 Python 引擎状态写操作（`ready/start/finish/reset/block/request-approval`），用全局注册表锁串行化 `employees.json` 的读-改-写，避免多 worker 同时写导致丢更新。
+- 派发归属：每次 `start` 生成唯一 `dispatch_id` 写入 `STATE.json` 的步骤记录与 `<taskDir>/dispatch-<step>.json`（含线程、尝试次数、消息基线位置）；`finish` 携带 `dispatch_id`，过期或错配的回传被引擎拒绝。步骤尝试后、发送前落盘 `sending`，发送成功改为 `sent`；暂停后恢复 `RUNNING` 步骤时核对派发记录、线程与员工 `last_task_id`，任何不确定都会阻塞并要求人工核对，而不是接受线程最新 assistant 消息。
 - 失败/审批语义：任一员工返回 `BLOCKED` 时不再派发新步骤，等在途步骤完成并记账后统一进入 `WAITING_APPROVAL`；任一 worker 抛错或等待超时会停止派发、尽力置任务 `BLOCKED` 并退出（在途步骤按停止语义保留原状态，可稍后恢复）。
 
 ### 4.2 步骤派发失败
@@ -206,14 +207,14 @@ sequenceDiagram
 ### 4.3 停止与恢复
 
 - `POST /api/tasks/:id/stop` 只设置取消标记；`awaitAndFinish` 在下一个 5 秒等待分片返回后抛出取消，Runner 退出但**不改变步骤状态**（仍为 `RUNNING`），也不打断员工线程。
-- 再次 `POST /api/tasks/:id/run`：Runner 看到 `RUNNING` 步骤时不会重复 `start`，而是复用注册表中的线程继续 `wait`/`read`，完成后正常 `finish`。
-- 浏览器刷新/控制台重启同理：任务状态与线程注册表都在磁盘上，重启控制台后可直接继续。
+- 再次 `POST /api/tasks/:id/run`：Runner 看到 `RUNNING` 步骤时不会重复 `start`；先核对 `dispatch_id` 对应记录、线程与员工最近任务归属，确认仍属于本任务后复用注册表中的线程继续 `wait`/`read`，完成后正常 `finish`。若暂停期间员工线程已被其他任务复用、线程更换或派发状态无法确认，任务明确 `BLOCKED` 并要求人工核对。
+- 浏览器刷新/控制台重启同理：任务状态与线程注册表都在磁盘上，重启控制台后可直接继续；历史遗留、缺少派发记录的 `RUNNING` 步骤会先被拦下核对，不会直接采用线程最新回传。
 
 ### 4.4 超时与阻塞
 
 - `waitTimeoutMs`（默认 600000ms，设置页可配）：等待员工完成超时后调用 `engine.block --step --reason`，步骤与任务 `BLOCKED`。
 - 员工返回 `BLOCKED`：Runner 不直接 `finish BLOCKED`，而是调用 `request-approval` 暂停（`WAITING_APPROVAL`），保留步骤 `RUNNING` 等待人工决策：
-  - 批准：`resolve-approval approved` → 向同一员工线程发送恢复指令（`freshContext:false`）→ Runner 附着到 `RUNNING` 步骤继续等待；
+  - 批准：服务端只持久化决策与 `<taskDir>/approval-resume.json` 待发送动作并唤醒 Runner；Runner 在员工租约内核对归属后发送恢复指令（`freshContext:false`），再附着到 `RUNNING` 步骤继续等待。发送成功标记 `sent`，`parent_not_active` 保留 `pending` 自动重试，发送中无法确认则阻塞要求核对；不会增加步骤尝试次数；
   - 拒绝：`resolve-approval rejected` → 引擎将关联的 `RUNNING` 步骤标记 `BLOCKED`，任务 `BLOCKED`。
 - `FAIL`：`finish --result FAIL` 由引擎管理 `retry_count/max_retries`；预算内步骤回到 `PENDING`，下一轮 Runner 复用同一线程并附带上一次失败摘要重试；耗尽 → `BLOCKED`。
 
@@ -230,7 +231,15 @@ sequenceDiagram
 - 识别：`lib/t3-bridge.mjs::isParentInactiveError` 检测错误消息中的 `parent_not_active` / `no longer owns an active thread run`。
 - 派发阶段失败（`t3_thread_launch` / `t3_thread_send`）：Runner 用 `engine.reset` 将步骤回退 `PENDING`，写 `<taskDir>/parent-wait.json`（任务详情 API 返回 `parent_wait`），**不调用 `engine.block`**；runLoop 进入 `parentPaused` 状态，等待 `parentRetryMs`（配置/`AGENT_CONSOLE_PARENT_RETRY_MS`，默认 10000ms）后重新派发。重试失败只更新 attempts/日志（节流），不阻塞任务；成功后删除 sidecar 并记录“父线程上下文已恢复”。
 - 等待/读取阶段失败（`t3_thread_wait` / `t3_thread_read`）：步骤保持 `RUNNING`，`awaitAndFinish` 暂停等待并自动重试，等待超时 `deadline` 会按暂停时长顺延；期间保持员工线程租约，父线程恢复后继续读取/完成步骤。
+- 审批续发遇到 `parent_not_active`：`approval-resume.json` 保持 `pending` 并写 `parent-wait.json`（`stage:"approval"`），runLoop 按 `parentRetryMs` 重试；成功后标记 `sent` 再继续等待回传，不会重复发送已确认送达的恢复指令。
 - 注意：T3 Code 没有独立于线程 run 的持久 Provider Token；Runner 只能在父线程重新拥有 active run 后自动恢复，因此提供 `scripts/host-watch.mjs` 作为长驻上下文托管方案（在 T3 线程中前台运行，自动后台拉起 console server 并保持该线程 turn 活跃直到任务终态；也可 `--all-running` / `--max-minutes`）。
+
+### 4.6 计划替换与前端字段
+
+- `agent_flow.py plan --replace` 比较步骤的可执行语义（标题、员工、依赖、指令、输入输出、验收标准、`context_policy`）。语义变化的步骤重建为 `PENDING`，沿新图计算其全部后继并级联失效，独立分支保留进度；`plan_history` 记录 changed/invalidated/preserved/budget_updated 列表与原因，`history` 追加 `RESET` 记录。
+- 仅 `max_retries` 变化视为预算调整：只更新该字段，不重置已完成步骤，也不级联下游。
+- 前端新建任务草稿保留模板中的 `context_policy` 与省略的 `max_retries`；表单提供策略选择，`max_retries` 留空表示继承任务默认，提交时省略该字段，显式 `0` 会原样保留。
+- 模拟模式写入员工经验时带 `[mock]` 标记；真实模式注入经验包时过滤这些条目，避免演示占位结论进入真实上下文（文件仍保留供演示查看）。
 
 ## 5. 前端实现
 

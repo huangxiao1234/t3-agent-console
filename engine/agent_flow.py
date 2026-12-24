@@ -168,6 +168,7 @@ def _new_step_state(spec: Dict[str, Any], default_max_retries: int) -> Dict[str,
         "failure_class": None,
         "started_at": None,
         "finished_at": None,
+        "dispatch_id": None,
     }
 
 
@@ -507,18 +508,77 @@ def _apply_plan(
         raise FlowError("存在 RUNNING 的 step，不能替换计划；请先等待/结束运行中的步骤")
 
     preserved = 0
+    changed_roots: List[str] = []
+    budget_updated: List[str] = []
+    next_version = int(state.get("plan_version") or 0) + 1
     new_steps: List[Dict[str, Any]] = []
     for spec in specs:
         existing = old_by_id.get(spec["id"])
         if existing is not None and _step_definition_matches(existing, spec):
+            if existing.get("max_retries") != spec.get("max_retries"):
+                # Retry budget is an execution control, not part of the step's
+                # work definition. Update it without invalidating completed work.
+                existing["max_retries"] = spec.get("max_retries")
+                budget_updated.append(spec["id"])
             new_steps.append(existing)
             preserved += 1
         else:
+            if existing is not None:
+                changed_roots.append(spec["id"])
+                _append_history(
+                    state,
+                    {
+                        "step_id": spec["id"],
+                        "employee": existing.get("employee"),
+                        "attempt": int(existing.get("attempt") or 0),
+                        "result": "RESET",
+                        "failure_class": None,
+                        "summary": f"plan v{next_version} changed step definition",
+                        "artifacts": [],
+                        "retry_count": int(existing.get("retry_count") or 0),
+                        "task_status": state.get("status"),
+                        "recorded_at": now,
+                    },
+                )
             new_steps.append(_new_step_state(spec, default_retries))
+
+    # Any successor in the new graph must be re-evaluated when an upstream step's
+    # execution semantics changed. Independent branches keep their progress.
+    spec_by_id = {spec["id"]: spec for spec in specs}
+    changed_set = set(changed_roots)
+    invalidated_ids: List[str] = []
+    for root_id in changed_roots:
+        for dependent_id in _collect_dependents(new_steps, root_id):
+            if dependent_id not in old_by_id:
+                # Brand-new steps are already fresh and have no prior result to invalidate.
+                continue
+            if dependent_id in changed_set or dependent_id in invalidated_ids:
+                continue
+            invalidated_ids.append(dependent_id)
+    for index, step in enumerate(new_steps):
+        if step["id"] not in invalidated_ids:
+            continue
+        spec = spec_by_id[step["id"]]
+        _append_history(
+            state,
+            {
+                "step_id": step["id"],
+                "employee": step.get("employee"),
+                "attempt": int(step.get("attempt") or 0),
+                "result": "RESET",
+                "failure_class": None,
+                "summary": f"plan v{next_version} invalidated by upstream change",
+                "artifacts": [],
+                "retry_count": int(step.get("retry_count") or 0),
+                "task_status": state.get("status"),
+                "recorded_at": now,
+            },
+        )
+        new_steps[index] = _new_step_state(spec, default_retries)
 
     state["steps"] = new_steps
     state["plan_employees"] = employees_meta
-    state["plan_version"] = int(state.get("plan_version") or 0) + 1
+    state["plan_version"] = next_version
     plan_history = state.setdefault("plan_history", [])
     if not isinstance(plan_history, list):
         plan_history = []
@@ -530,6 +590,16 @@ def _apply_plan(
             "replaced": bool(old_steps),
             "step_ids": [step["id"] for step in new_steps],
             "employee_ids": sorted({step["employee"] for step in new_steps}),
+            "preserved_step_ids": [
+                step["id"]
+                for step in new_steps
+                if step["id"] in old_by_id
+                and step["id"] not in changed_set
+                and step["id"] not in invalidated_ids
+            ],
+            "changed_step_ids": changed_roots,
+            "invalidated_step_ids": invalidated_ids,
+            "budget_updated_step_ids": budget_updated,
         }
     )
     approval = state.get("approval") or {}
@@ -555,9 +625,15 @@ def _step_definition_matches(existing: Dict[str, Any], spec: Dict[str, Any]) -> 
         "inputs",
         "outputs",
         "acceptance",
-        "max_retries",
+        "context_policy",
     )
-    return all(existing.get(key) == spec.get(key) for key in keys)
+    for key in keys:
+        existing_value = existing.get(key)
+        if key == "context_policy" and existing_value is None:
+            existing_value = "auto"
+        if existing_value != spec.get(key):
+            return False
+    return True
 
 
 def cmd_plan(args: argparse.Namespace) -> int:
@@ -656,6 +732,7 @@ def cmd_start(args: argparse.Namespace) -> int:
     now = utcnow()
     step["status"] = "RUNNING"
     step["attempt"] = int(step.get("attempt") or 0) + 1
+    step["dispatch_id"] = (getattr(args, "dispatch_id", "") or "").strip() or None
     step["started_at"] = now
     step["finished_at"] = None
     save_state(args.task_dir, state)
@@ -667,6 +744,7 @@ def cmd_start(args: argparse.Namespace) -> int:
             "step_status": step["status"],
             "employee": step["employee"],
             "attempt": step["attempt"],
+            "dispatch_id": step.get("dispatch_id"),
         },
         args.json,
         [
@@ -697,6 +775,7 @@ def _finish_history_entry(
             "summary": summary,
             "artifacts": list(artifacts),
             "retry_count": int(step.get("retry_count") or 0),
+            "dispatch_id": step.get("dispatch_id"),
             "task_status": state.get("status"),
             "recorded_at": now,
         },
@@ -726,6 +805,13 @@ def cmd_finish(args: argparse.Namespace) -> int:
             raise FlowError(f"只有 RUNNING 的 step 可以 finish，当前 {step.get('status')}")
         if state.get("status") not in ("RUNNING", "WAITING_APPROVAL"):
             raise FlowError(f"任务状态为 {state.get('status')}，不能 finish step")
+    dispatch_id_arg = (getattr(args, "dispatch_id", "") or "").strip()
+    expected_dispatch_id = step.get("dispatch_id")
+    if dispatch_id_arg and expected_dispatch_id and dispatch_id_arg != expected_dispatch_id:
+        raise FlowError(
+            f"step {step['id']} 的派发 ID 不匹配：当前 {expected_dispatch_id}，"
+            f"收到过期回传 {dispatch_id_arg}；拒绝记账"
+        )
 
     artifacts = list(args.artifact or [])
     failure_class = (args.failure_class or "").strip() or None
@@ -774,6 +860,7 @@ def cmd_finish(args: argparse.Namespace) -> int:
         if retry_count < max_retries:
             step["retry_count"] = retry_count + 1
             step["status"] = "PENDING"
+            step["dispatch_id"] = None
             retried = True
             state["last_error"] = f"step {step_id} failed (will retry): {summary}"
             _set_status(state, "RUNNING")
@@ -965,6 +1052,7 @@ def cmd_reset(args: argparse.Namespace) -> int:
         item["failure_class"] = None
         item["started_at"] = None
         item["finished_at"] = None
+        item["dispatch_id"] = None
         if args.reset_retries and step_id == args.step:
             item["retry_count"] = 0
         _append_history(
@@ -1141,6 +1229,9 @@ def validate_state_data(state: Any) -> List[str]:
                 errors.append(f"{where}.acceptance 必须是数组")
             if step.get("last_result") not in (None, "PASS", "FAIL", "BLOCKED", "SKIP"):
                 errors.append(f"{where}.last_result 非法: {step.get('last_result')!r}")
+            dispatch_id = step.get("dispatch_id")
+            if dispatch_id is not None and not isinstance(dispatch_id, str):
+                errors.append(f"{where}.dispatch_id 必须是字符串或 null")
 
     graph_steps = []
     for step in steps:
@@ -1292,6 +1383,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("start", help="开始一个 ready step")
     p.add_argument("--task-dir", required=True)
     p.add_argument("--step", required=True)
+    p.add_argument("--dispatch-id", default="", help="可选：本次派发的唯一 ID，用于绑定回传")
     add_json_flag(p)
     p.set_defaults(func=cmd_start)
 
@@ -1302,6 +1394,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--summary", required=True)
     p.add_argument("--artifact", action="append", default=[], help="可重复：产物/交接文件路径")
     p.add_argument("--failure-class", help="失败分类（可选，FAIL/BLOCKED 时使用）")
+    p.add_argument("--dispatch-id", default="", help="可选：回传对应的派发 ID，过期回传会被拒绝")
     add_json_flag(p)
     p.set_defaults(func=cmd_finish)
 

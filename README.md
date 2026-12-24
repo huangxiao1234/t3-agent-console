@@ -115,8 +115,9 @@ flowchart LR
 4. 发送自包含 Prompt（角色规范、任务/步骤、输入、输出、验收标准、允许写入边界、失败摘要、压缩后的经验/知识/checkpoint、可选经验卡 inbox 路径），随后循环 `t3_thread_wait` 等待并用 `t3_thread_read` 读取最终 assistant 消息。
 5. 解析严格四行协议 `STATUS / ARTIFACT / SUMMARY / NEXT_ACTION`，校验声明的输出文件存在；调用 `agent_flow.py finish` 记录 `PASS` / `FAIL` / `SKIPPED`：
    - `FAIL` 预算内自动 `retry_count += 1` 并回到 `PENDING`，同一线程带失败摘要重试；耗尽 → `BLOCKED`；
-   - 员工 `BLOCKED` → 标记 `WAITING_APPROVAL`，界面出现审批卡片；批准后向同一线程发送恢复指令并继续等待，拒绝则 `BLOCKED`。
-6. 全部步骤完成 → `DONE`；每一步与每次回传都写入历史与 `console-events.jsonl`，界面实时刷新。每个步骤 `PASS` 后 Runner 自动把摘要/产物写入该员工 `.agents/employees/<id>/{memory,task-index}.md`（若员工在 inbox 写了经验卡则吸收进 `playbook.md` 并归档）。
+   - 员工 `BLOCKED` → 标记 `WAITING_APPROVAL`，界面出现审批卡片；批准后优先由 Runner 在原员工租约内发送恢复指令并继续等待，拒绝则 `BLOCKED`。
+   - 每次派发生成唯一 `dispatch_id` 并写入 `STATE.json` 与任务目录 `dispatch-<step>.json`；恢复 `RUNNING` 步骤前核对派发记录、员工线程与 `last_task_id`。若暂停期间该员工线程已被其他任务使用或派发状态无法确认，任务明确 `BLOCKED` 要求核对，不会把别的任务回传记成本步骤结果。
+6. 全部步骤完成 → `DONE`；每一步与每次回传都写入历史与 `console-events.jsonl`，界面实时刷新。每个步骤 `PASS` 后 Runner 自动把摘要/产物写入该员工 `.agents/employees/<id>/{memory,task-index}.md`（若员工在 inbox 写了经验卡则吸收进 `playbook.md` 并归档；模拟执行的记录带 `[mock]` 标记，真实模式注入经验时自动排除）。
 
 ### 上下文治理与员工长期经验（控制 token 的关键）
 
@@ -136,7 +137,7 @@ flowchart LR
 T3 Code 的 MCP Token 绑定启动控制台的父线程 run；父线程回合结束后调用 `t3_thread_launch/send` 会返回 `parent_not_active`。现在 Runner 的处理方式：
 
 1. **派发时遇到 `parent_not_active`**：不置任务 `BLOCKED`，而是把步骤通过 `engine.reset` 回退 `PENDING`，写 `.agent-flow/<task>/parent-wait.json`（含 step/employee/attempts/since），事件日志告警；Runner 保持运行并按 `parentRetryMs`（配置项/环境变量 `AGENT_CONSOLE_PARENT_RETRY_MS`，默认 10000ms）自动重试派发。父线程重新活跃后（例如在父线程发一条新消息）自动恢复，无需手动重置。
-2. **等待/读取时遇到 `parent_not_active`**：步骤保持 `RUNNING`，暂停计时并自动重试 `wait/read`，不丢失已开始的员工线程；父线程恢复后继续读取回传并正常 `finish`。
+2. **等待/读取/审批续发时遇到 `parent_not_active`**：步骤保持 `RUNNING`，暂停计时并自动重试 `wait/read` 或待发送的审批恢复指令，不丢失已开始的员工线程；父线程恢复后继续读取回传并正常 `finish`，审批续发不增加步骤尝试次数。
 3. **长驻上下文托管**：在 T3 线程中前台运行 `node scripts/host-watch.mjs --task <taskId>`（或 `--all-running`）：
    - 若控制台未启动，会用当前 T3 线程环境变量（含 MCP Endpoint/Token）自动后台启动 `server.mjs`；
    - 前台轮询并打印任务状态，直到任务 `DONE/BLOCKED/WAITING_APPROVAL`（或 `--max-minutes` 超时）；
@@ -244,7 +245,7 @@ AGENT_CONSOLE_MODE=mock AGENT_FLOW_WORKSPACE=/tmp/agent-console-demo node server
 - **DAG 图**：按最长依赖路径分列，箭头显示依赖方向；节点颜色对应状态。点击节点定位到步骤卡片。
 - **步骤卡片**：查看指令、输入、期望输出、验收标准、最近回传摘要、已登记产物；点击产物名通过安全文件接口预览（限制在工作区内，最大 256KB，二进制不展开）。
 - **重置步骤**：弹窗可选「同时重置所有下游步骤」和「将根步骤 retry_count 归零」；可用于处理 `BLOCKED` 或上游返工。
-- **审批卡片**：任务 `WAITING_APPROVAL` 时显示拒绝/批准与备注输入框；批准会调用 `agent_flow.py resolve-approval`，并向原员工线程发送恢复指令（`freshContext: false`）后继续推进；拒绝会将运行中的步骤与任务置为 `BLOCKED`。
+- **审批卡片**：任务 `WAITING_APPROVAL` 时显示拒绝/批准与备注输入框；批准会调用 `agent_flow.py resolve-approval` 并持久化待续发动作，由 Runner 核对员工租约后向原线程发送恢复指令（`freshContext: false`）再继续推进；父线程暂不可用时保留待发送状态并自动重试，不会停在无人推进的 `RUNNING`。拒绝会将运行中的步骤与任务置为 `BLOCKED`。
 - **开始/继续自动推进**：`RUNNING` 且无自动推进任务时可用；如果上次被停止或控制台重启导致某步骤仍为 `RUNNING`，再次开始会附着到该员工线程等待并读取回传，而不是重复 `start`。
 - **停止自动推进**：设置取消标志，当前等待周期（最多约 5 秒）结束后暂停，不中断正在执行的员工线程；状态保留，可稍后继续。
 - **执行历史与自动化日志**：结构化 `history`（PASS/FAIL/BLOCKED/RESET/SKIP）与实时 `console-events.jsonl` 日志。
@@ -259,7 +260,7 @@ AGENT_CONSOLE_MODE=mock AGENT_FLOW_WORKSPACE=/tmp/agent-console-demo node server
 
 - **工作区**：任意目录；保存时自动创建（如不存在）。「初始化示例角色」会把 `assets/roles/` 复制到 `<workspace>/.agents/roles/`，并补齐 `.agent-flow/templates/`、`.agent-flow/.gitignore`、`.agent-flow/employees.json`（不覆盖已有文件）。
 - **测试 T3 连接**：调用 `/api/t3/test`，显示 environmentId、currentThreadId、projectId、serverVersion、机器标签。
-- **Token 安全**：仅保存在服务端 `.data/config.json`（0600，已加入 `.gitignore`）；API 只返回是否已配置及来源；输入框留空保持原 Token，勾选清除可回退到环境变量。
+- **Token 安全**：仅保存在服务端 `.data/config.json`（POSIX 0600；Windows 遵循用户目录 ACL，已加入 `.gitignore`）；API 只返回是否已配置及来源；输入框留空保持原 Token，勾选清除可回退到环境变量。
 
 ## API 摘要
 
@@ -277,7 +278,7 @@ AGENT_CONSOLE_MODE=mock AGENT_FLOW_WORKSPACE=/tmp/agent-console-demo node server
 | `POST` | `/api/tasks/:id/stop` | 请求停止自动推进 |
 | `POST` | `/api/tasks/:id/approve` | `{decision:"approved"|"rejected", note}` 处理审批 |
 | `POST` | `/api/tasks/:id/reset` | `{step, resetDependents, resetRetries}` 重置步骤 |
-| `PUT` | `/api/tasks/:id/plan` | 替换计划（`plan --replace`，未变步骤保留进度） |
+| `PUT` | `/api/tasks/:id/plan` | 替换计划（`plan --replace`）：定义/策略变化的步骤及其下游失效重跑，仅 `max_retries` 变化时保留进度 |
 | `GET` | `/api/file?path=...` | 只读预览工作区内文件（限制路径穿越，最大 256KB） |
 
 ## 目录结构
@@ -316,6 +317,9 @@ npm test          # Node 全量测试（单元/API/CLI/文档契约/独立进程
 npm run test:docs # 基础资产/无定制内容/README/API/CLI/CI 契约
 npm run test:cli  # employee-memory CLI 工作区解析与 host-watch 命令测试
 npm run test:e2e  # 独立进程 + 外部工作区的内容团队 4 步 mock E2E
+
+# 真实 T3 冒烟（默认跳过；需在 T3 Code 线程终端运行，会创建真实员工线程并消耗模型调用）
+AGENT_CONSOLE_LIVE_T3=1 npm run smoke:t3
 ```
 
 CI（`.github/workflows/test.yml`）在 `pull_request`、`push main`、`workflow_dispatch` 上运行：static job（自动语法检查 + 文档契约 + CLI 测试）+ Node 18/20/24 × Python 3.9/3.11 测试矩阵（含独立进程 mock E2E）；任一失败不应合并/上库。真实 T3 线程与真机能力属于需人工/受控环境 smoke 的 `[BOUND]` 验证项，见 `docs/testing.md` 的发布检查清单。
