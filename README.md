@@ -90,6 +90,9 @@ Agent 会自动创建这 4 个角色和 4 步串行 DAG（剪辑 → 文案 → 
 | **父线程恢复 / 托管** | `parent_not_active` 自动暂停重试（不 BLOCKED）、`parent-wait.json` 可见、`GET /api/tasks/:id` 返回 `parent_wait`；`scripts/host-watch.mjs --task <id>` 在 T3 线程前台托管并保持上下文活跃；`AGENT_CONSOLE_PARENT_RETRY_MS` 可调重试间隔 |
 | **知识/证据治理** | 自动过滤 `superseded_by` 旧知识条目、erratum 警示、更新日期优先；默认 Prompt 注入“否定性结论三要素 + 失败归因”；`scripts/workspace-lock.mjs` 共享文件锁；`step.role_file` 任务级角色覆盖不污染注册表 |
 | **启动预检** | `/api/health` 返回 `workspaceWritable` / `workspaceWriteError`；启动日志警告不可写；任务创建前检查，不可写返回 503 并给出明确错误 |
+| **只读预检与计划预览** | `GET /api/preflight` / `npm run preflight` 报告 Python/Node、工作区可写性、角色、模板、注册表、知识库与连接来源/模式；`POST /api/plan/preview` / `npm run preflight -- --plan <plan.json> --request "..."` 列出每步 Top-k 知识来源与预计注入字符；新建任务页实时展示预估 |
+| **增量事件与轮询优化** | `STATE.json` 每次保存递增 `state_version`；服务端按状态版本缓存 status/ready 与任务列表摘要；`GET /api/tasks/:id/events?offset=字节游标` 增量读取、截断自动 reset；前端按字节游标增量追加日志、终态降频到 8s、详情显示最近成功刷新时间 |
+| **headless UI smoke** | `npm run smoke:ui` 启动临时 mock 服务用本机 Chrome/Chromium 无头渲染任务列表与新建任务页（含注入预估）；无浏览器时默认跳过，`--require-browser` 强制要求 |
 
 ## 架构
 
@@ -132,6 +135,8 @@ flowchart LR
 - 历史知识种子化：`node scripts/employee-memory.mjs seed` 可从共享知识库为现有员工生成初始经验包；`show`/`search`/`preview` 用于查看与调试注入内容。该 CLI 的工作区解析优先级为 `--workspace <dir>` > `AGENT_FLOW_WORKSPACE` > `AGENT_CONSOLE_WORKSPACE`（兼容）> 当前目录。
 - 知识条目元数据可带 `superseded_by` / `erratum` / `updated_at`：框架 Top-k 检索和员工经验种子化默认**跳过 `superseded_by` 非空的旧条目**，带 `erratum` 的有效条目保留并显示警示；需要回看旧条目时显式传 `includeSuperseded: true`（CLI/库层）。已存在的员工经验包可运行 `node scripts/employee-memory.mjs refresh [--dry-run]` 清理旧知识块（保留任务经验、生成 `.bak` 备份）。
 - 并行步骤若必须修改同一共享报告/文件，用 `node scripts/workspace-lock.mjs run --workspace <工作区根> --path <相对路径> -- <命令>` 包裹写入，锁位于 `.agent-flow/.locks/file-*.lock`，跨进程串行且自动释放。
+- 首次使用/排障可先运行只读预检：`node scripts/preflight.mjs --json`（或 `npm run preflight`），支持 `--workspace <dir>`；检查工作区可写性、Python/Node、角色/模板/注册表/知识库和 T3 连接来源，失败退出码 1，不创建任务/不修改工作区。
+- 计划预览（只读）：`node scripts/preflight.mjs --plan plan.json --request "需求" --json` 输出每步选中的知识条目 id、知识/经验字符数与预计 prompt 字符数；等价 API 为 `POST /api/plan/preview`，控制台新建任务页右侧也会显示“预计注入”。
 
 ### 长任务父线程自愈与托管
 

@@ -37,6 +37,8 @@ jobs:
         run: npm run test:cli
       - name: README mock E2E smoke
         run: npm run test:e2e
+      - name: Headless UI smoke (skips if no browser)
+        run: npm run smoke:ui
 
   test:
     name: Tests (Node ${{ matrix.node }} / Python ${{ matrix.python }})

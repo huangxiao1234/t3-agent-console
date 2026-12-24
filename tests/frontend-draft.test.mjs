@@ -59,17 +59,23 @@ test("frontend template round-trip preserves context_policy and omitted max_retr
           outputs: ["out.md"],
           acceptance: ["ok"],
           context_policy: "checkpoint",
+          role_file: ".agents/roles/override.md",
+          output_policy: "strict",
         },
       ],
     },
   };
   const draft = vm.runInContext("templateToDraft", context)(tpl);
   assert.equal(draft.steps[0].context_policy, "checkpoint");
+  assert.equal(draft.steps[0].role_file, ".agents/roles/override.md");
+  assert.equal(draft.steps[0].output_policy, "strict");
   assert.equal(draft.steps[0].max_retries, undefined);
   const validationErrors = vm.runInContext("validateDraft", context)(draft);
   assert.equal(validationErrors.length, 0, "blank max_retries should be allowed to inherit task default");
   const plan = vm.runInContext("draftToPlan", context)(draft);
   assert.equal(plan.steps[0].context_policy, "checkpoint");
+  assert.equal(plan.steps[0].role_file, ".agents/roles/override.md");
+  assert.equal(plan.steps[0].output_policy, "strict");
   assert.equal("max_retries" in plan.steps[0], false, "omitted max_retries must not become 0 or 2");
   assert.deepEqual(Array.from(plan.steps[0].inputs), ["in.md"]);
   assert.deepEqual(Array.from(plan.steps[0].outputs), ["out.md"]);

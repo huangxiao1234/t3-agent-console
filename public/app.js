@@ -44,6 +44,10 @@ const state = {
   employees: null,
   taskDetail: null,
   taskDetailError: null,
+  taskDetailLastRefresh: null,
+  taskEvents: [],
+  taskEventsCursor: 0,
+  taskEventsTaskId: null,
   route: { name: "dashboard" },
   routeLoading: false,
   pollTimer: null,
@@ -51,6 +55,9 @@ const state = {
   taskFilter: "all",
   noteDrafts: {},
   planDraft: null,
+  planPreview: null,
+  planPreviewError: null,
+  planPreviewTimer: null,
   newTaskMeta: { taskId: "", request: "", maxRetries: 3, autoRun: true },
   newTaskTemplateId: null,
   modal: null,
@@ -338,11 +345,18 @@ async function refreshRouteData() {
     if (empRes) state.employees = empRes;
   } else if (route.name === "task") {
     try {
-      state.taskDetail = await api(`/api/tasks/${encodeURIComponent(route.id)}`);
+      const detail = await api(`/api/tasks/${encodeURIComponent(route.id)}?includeEvents=0`);
+      const events = await syncTaskEvents(route.id, state.taskEventsTaskId !== route.id);
+      detail.events = events;
+      state.taskDetail = detail;
+      state.taskDetailLastRefresh = detail.fetchedAt || new Date().toISOString();
       state.taskDetailError = null;
     } catch (error) {
       state.taskDetailError = error.message;
       state.taskDetail = null;
+      state.taskEvents = [];
+      state.taskEventsCursor = 0;
+      state.taskEventsTaskId = null;
     }
     api("/api/tasks")
       .then((res) => {
@@ -398,6 +412,8 @@ function templateToDraft(tpl) {
     acceptance: Array.isArray(s.acceptance) ? [...s.acceptance] : [],
     max_retries: s.max_retries,
     context_policy: s.context_policy && s.context_policy !== "auto" ? s.context_policy : "",
+    role_file: s.role_file || "",
+    output_policy: s.output_policy || "",
   }));
   return { employees, steps, templateId: tpl.id };
 }
@@ -442,19 +458,63 @@ async function handleRoute() {
   if (state.route.name === "task") pollTask(true);
 }
 
+function scheduleTaskPoll() {
+  if (state.route.name !== "task") return;
+  const status = state.taskDetail?.task?.status;
+  const terminal = ["DONE", "BLOCKED", "WAITING_APPROVAL"].includes(status);
+  const delay = terminal ? 8000 : 1500;
+  state.pollTimer = setTimeout(async () => {
+    if (state.route.name !== "task") return;
+    await pollTask();
+    if (state.route.name === "task") scheduleTaskPoll();
+  }, delay);
+}
+
 function startPolling() {
   stopPolling();
   const route = state.route;
   if (route.name === "task") {
-    state.pollTimer = setInterval(() => pollTask(), 1500);
+    scheduleTaskPoll();
   } else if (["dashboard", "tasks", "employees"].includes(route.name)) {
     state.pollTimer = setInterval(() => pollLists(), 2500);
   }
 }
 
 function stopPolling() {
-  if (state.pollTimer) clearInterval(state.pollTimer);
+  if (state.pollTimer) {
+    clearTimeout(state.pollTimer);
+    clearInterval(state.pollTimer);
+  }
   state.pollTimer = null;
+}
+
+async function syncTaskEvents(taskId, reset = false) {
+  if (reset || state.taskEventsTaskId !== taskId) {
+    state.taskEvents = [];
+    state.taskEventsCursor = 0;
+    state.taskEventsTaskId = taskId;
+  }
+  for (let page = 0; page < 5; page += 1) {
+    const offset = reset && page === 0 ? 0 : state.taskEventsCursor;
+    const data = await api(
+      `/api/tasks/${encodeURIComponent(taskId)}/events?offset=${offset}&limit=500`,
+    );
+    if (data.reset) {
+      state.taskEvents = [];
+      state.taskEventsCursor = 0;
+    }
+    if (Array.isArray(data.events) && data.events.length) {
+      state.taskEvents.push(...data.events);
+      if (state.taskEvents.length > 2000) {
+        state.taskEvents = state.taskEvents.slice(-2000);
+      }
+    }
+    state.taskEventsCursor = Number.isFinite(Number(data.nextOffset))
+      ? Number(data.nextOffset)
+      : state.taskEventsCursor;
+    if (!data.hasMore) break;
+  }
+  return state.taskEvents.slice(-250);
 }
 
 function isFormFocused() {
@@ -494,11 +554,13 @@ async function pollTask(force = false) {
   const taskId = state.route.id;
   state.refreshing = true;
   try {
-    const detail = await api(`/api/tasks/${encodeURIComponent(taskId)}`);
+    const detail = await api(`/api/tasks/${encodeURIComponent(taskId)}?includeEvents=0`);
+    const events = await syncTaskEvents(taskId, false);
     if (state.route.name !== "task" || state.route.id !== taskId) return;
+    detail.events = events;
     state.taskDetail = detail;
+    state.taskDetailLastRefresh = detail.fetchedAt || new Date().toISOString();
     state.taskDetailError = null;
-    const activeTag = document.activeElement?.tagName;
     if (force || !isFormFocused()) {
       renderTaskDetailPage();
       renderChrome();
@@ -983,6 +1045,7 @@ function renderTaskDetailPage() {
           <span class="chip">计划 v${task.plan_version || 0}</span>
           <span class="chip">最大重试 ${root.max_retries ?? 3}</span>
           <span class="chip">更新于 ${esc(timeAgo(task.updated_at))}</span>
+          <span class="chip" id="last-refresh">最近刷新 ${esc(state.taskDetailLastRefresh ? fmtTime(state.taskDetailLastRefresh) : "—")}</span>
           ${detail.workspaceRoot ? `<span class="chip mono" title="${esc(detail.workspaceRoot)}">${esc(detail.workspaceRoot)}</span>` : ""}
         </div>
       </div>
@@ -1409,6 +1472,7 @@ function renderNewTaskPage() {
           </div>
           <div id="new-dag-preview">${buildDagHtml(draft.steps)}</div>
           <div id="new-validation"></div>
+          <div id="plan-injection-preview" style="margin-top:10px"></div>
           <div class="preview-actions">
             <button class="btn primary" type="button" id="create-task-btn" data-action="create-task">${icon("rocket")} 创建任务</button>
             <a class="btn ghost" href="#/dashboard">取消</a>
@@ -1510,6 +1574,8 @@ function draftToPlan(draft) {
       out.max_retries = Number(step.max_retries);
     }
     if (step.context_policy) out.context_policy = step.context_policy;
+    if (step.role_file) out.role_file = step.role_file;
+    if (step.output_policy) out.output_policy = step.output_policy;
     return out;
   });
   return { description: "由 T3 Agent Console 创建", employees, steps };
@@ -1541,6 +1607,55 @@ function updateNewTaskPreview() {
   }
   const btn = $("#create-task-btn");
   if (btn) btn.disabled = errors.length > 0;
+  schedulePlanPreview();
+}
+
+function schedulePlanPreview() {
+  if (state.planPreviewTimer) clearTimeout(state.planPreviewTimer);
+  if (state.route.name !== "new") return;
+  state.planPreviewTimer = setTimeout(async () => {
+    if (state.route.name !== "new") return;
+    try {
+      const plan = draftToPlan(state.planDraft || blankDraft());
+      const preview = await api("/api/plan/preview", {
+        method: "POST",
+        body: { request: state.newTaskMeta.request || "", plan },
+      });
+      if (state.route.name !== "new") return;
+      state.planPreview = preview;
+      state.planPreviewError = null;
+    } catch (error) {
+      if (state.route.name !== "new") return;
+      state.planPreview = null;
+      state.planPreviewError = error.message;
+    }
+    renderPlanPreview();
+  }, 250);
+}
+
+function renderPlanPreview() {
+  const el = $("#plan-injection-preview");
+  if (!el || state.route.name !== "new") return;
+  if (state.planPreviewError) {
+    el.innerHTML = `<div class="callout">注入预估失败：${esc(state.planPreviewError)}</div>`;
+    return;
+  }
+  const preview = state.planPreview;
+  if (!preview) {
+    el.innerHTML = `<div class="panel-sub">计算知识来源与预计注入字符…</div>`;
+    return;
+  }
+  const rows = (preview.steps || [])
+    .map((step) => {
+      const sources = (step.knowledge_entries || []).map((e) => `<code>${esc(e.id.slice(0, 40))}</code>`).join("、") || "无";
+      return `<div style="margin-top:6px;font-size:12px;line-height:1.55">
+        <strong>${esc(step.id)}</strong>（${esc(step.employee)}）${step.role_exists ? "" : ' <span style="color:var(--red)">角色文件不存在</span>'}
+        <br/>知识来源：${sources}
+        <br/>预计字符：prompt≈${step.estimated_prompt_chars}（知识 ${step.knowledge_chars} + 经验 ${step.employee_memory_chars}）
+      </div>`;
+    })
+    .join("");
+  el.innerHTML = `<div class="panel-sub" style="font-weight:600;color:var(--text)">预计注入（只读预估，不创建任务）</div>${rows}`;
 }
 
 function bindNewTaskEvents() {

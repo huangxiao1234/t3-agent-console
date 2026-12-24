@@ -16,6 +16,7 @@ import {
   writeApprovalResume,
 } from "./lib/dispatch-state.mjs";
 import { listRoleFiles, loadTemplates } from "./lib/templates.mjs";
+import { buildPreflightReport, previewPlanInjection } from "./lib/preflight.mjs";
 import {
   CONSOLE_ROOT,
   appendEvent,
@@ -25,6 +26,7 @@ import {
   listTaskIds,
   nowIso,
   readEvents,
+  readEventsIncremental,
   readJson,
   registryPathOf,
   relativeToWorkspace,
@@ -163,6 +165,17 @@ export function createConsoleServer(options = {}) {
     getConfig: () => configStore.load(),
     getBridge: (mode) => getBridge(mode),
   });
+  const statusCache = new Map();
+  const summaryCache = new Map();
+  const MAX_CACHE_ENTRIES = 200;
+  function cacheSet(cache, key, value) {
+    cache.delete(key);
+    cache.set(key, value);
+    while (cache.size > MAX_CACHE_ENTRIES) {
+      const oldest = cache.keys().next().value;
+      cache.delete(oldest);
+    }
+  }
 
   function workspaceRoot() {
     return configStore.load().workspaceRoot;
@@ -176,16 +189,34 @@ export function createConsoleServer(options = {}) {
     return { root, taskDir: taskDirOf(root, taskId), statePath, state: readJson(statePath, "STATE.json") };
   }
 
-  async function taskDetail(taskId) {
-    const { root, taskDir, state } = requireTask(taskId);
-    let status = null;
+  async function taskDetail(taskId, options = {}) {
+    const { root, taskDir, state, statePath } = requireTask(taskId);
+    let stat = null;
     try {
-      status = await engine.status(root, taskDir);
-    } catch (error) {
-      status = {
-        ready: [],
-        warning: `状态引擎读取失败: ${error.message}`,
-      };
+      stat = fs.statSync(statePath);
+    } catch {
+      stat = null;
+    }
+    const cacheKey = [
+      root,
+      taskId,
+      state.state_version ?? "",
+      state.updated_at ?? "",
+      state.plan_version ?? "",
+      stat?.mtimeMs ?? "",
+      stat?.size ?? "",
+    ].join("|");
+    let status = statusCache.get(cacheKey);
+    if (!status) {
+      try {
+        status = await engine.status(root, taskDir);
+        cacheSet(statusCache, cacheKey, status);
+      } catch (error) {
+        status = {
+          ready: [],
+          warning: `状态引擎读取失败: ${error.message}`,
+        };
+      }
     }
     const summary = summarizeState(taskId, state);
     let parentWait = null;
@@ -197,6 +228,7 @@ export function createConsoleServer(options = {}) {
         parentWait = null;
       }
     }
+    const includeEvents = options.includeEvents !== false;
     return {
       task: {
         ...summary,
@@ -205,8 +237,10 @@ export function createConsoleServer(options = {}) {
         last_error: state.last_error || null,
       },
       state,
+      stateVersion: state.state_version ?? 0,
+      fetchedAt: nowIso(),
       ready: status?.ready || [],
-      events: readEvents(root, taskId, 250),
+      ...(includeEvents ? { events: readEvents(root, taskId, 250) } : {}),
       running: runner.isRunning(taskId),
       parent_wait: parentWait,
       pending_resume: state.approval?.pending ? null : readApprovalResume(taskDir),
@@ -220,8 +254,16 @@ export function createConsoleServer(options = {}) {
     const tasks = [];
     for (const taskId of listTaskIds(root)) {
       try {
-        const state = readJson(taskStatePath(root, taskId), "STATE.json");
-        tasks.push({ ...summarizeState(taskId, state), running: runner.isRunning(taskId) });
+        const statePath = taskStatePath(root, taskId);
+        const stat = fs.statSync(statePath);
+        const cacheKey = `${root}|${taskId}|${stat.mtimeMs}|${stat.size}`;
+        let summary = summaryCache.get(cacheKey);
+        if (!summary) {
+          const state = readJson(statePath, "STATE.json");
+          summary = { ...summarizeState(taskId, state), state_version: state.state_version ?? 0 };
+          cacheSet(summaryCache, cacheKey, summary);
+        }
+        tasks.push({ ...summary, running: runner.isRunning(taskId) });
       } catch {
         // skip unreadable/broken task directories
       }
@@ -509,6 +551,33 @@ export function createConsoleServer(options = {}) {
         throw new HttpError(502, `T3 Code 连接测试失败: ${error.message}`);
       }
     }
+    if (method === "GET" && pathname === "/api/preflight") {
+      return sendJson(
+        res,
+        200,
+        buildPreflightReport({
+          workspaceRoot: root,
+          config,
+          publicConfig: configStore.publicView(config),
+          env: process.env,
+        }),
+      );
+    }
+    if (method === "POST" && pathname === "/api/plan/preview") {
+      const body = await readBody(req);
+      if (!body.plan || typeof body.plan !== "object") {
+        throw new HttpError(400, "缺少计划 plan");
+      }
+      return sendJson(
+        res,
+        200,
+        previewPlanInjection({
+          workspaceRoot: root,
+          request: String(body.request || ""),
+          plan: body.plan,
+        }),
+      );
+    }
     if (method === "GET" && pathname === "/api/templates") {
       const data = loadTemplates(root);
       const roles = listRoleFiles(root);
@@ -603,11 +672,30 @@ export function createConsoleServer(options = {}) {
       const action = taskMatch[2] || "";
       validateTaskId(taskId);
       if (method === "GET" && !action) {
-        return sendJson(res, 200, await taskDetail(taskId));
+        const includeEventsParam = url.searchParams.get("includeEvents");
+        const includeEvents = includeEventsParam !== "0" && includeEventsParam !== "false";
+        return sendJson(res, 200, await taskDetail(taskId, { includeEvents }));
       }
       if (method === "GET" && action === "events") {
         const { root } = requireTask(taskId);
-        return sendJson(res, 200, { events: readEvents(root, taskId, 250) });
+        const offsetParam = url.searchParams.get("offset");
+        if (offsetParam !== null) {
+          const offset = Number(offsetParam);
+          const limit = Number(url.searchParams.get("limit") || 200);
+          return sendJson(
+            res,
+            200,
+            readEventsIncremental(root, taskId, { offset, limit }),
+          );
+        }
+        const events = readEvents(root, taskId, 250);
+        let fileSize = 0;
+        try {
+          fileSize = fs.statSync(path.join(taskDirOf(root, taskId), "console-events.jsonl")).size;
+        } catch {
+          fileSize = 0;
+        }
+        return sendJson(res, 200, { events, nextOffset: fileSize, reset: false });
       }
       if (method === "POST" && action === "run") {
         requireTask(taskId);

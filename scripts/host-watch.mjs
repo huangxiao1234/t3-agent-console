@@ -84,7 +84,11 @@ async function fetchJson(url, timeoutMs = 2500) {
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, { signal: controller.signal });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) {
+      const error = new Error(`HTTP ${res.status}`);
+      error.status = res.status;
+      throw error;
+    }
     return await res.json();
   } finally {
     clearTimeout(timer);
@@ -143,6 +147,13 @@ async function main() {
     return 0;
   }
   const { base } = await ensureServer(opts);
+  const health = await fetchJson(`${base}/api/health`, 3000);
+  const serverWorkspace = health?.config?.workspaceRoot;
+  if (serverWorkspace && path.resolve(serverWorkspace) !== path.resolve(opts.workspace)) {
+    throw new Error(
+      `工作区不匹配：控制台 server 当前工作区=${serverWorkspace}，--workspace=${opts.workspace}；请使用匹配的工作区或重启 server`,
+    );
+  }
   console.log(`[host-watch] 开始托管（${base}），保持当前 T3 线程上下文活跃；workspace=${opts.workspace}`);
   const startedAt = Date.now();
   const maxMs = opts.maxMinutes > 0 ? opts.maxMinutes * 60 * 1000 : 0;
@@ -162,7 +173,12 @@ async function main() {
           const d = await fetchJson(`${base}/api/tasks/${encodeURIComponent(taskId)}`);
           entries.push({ id: taskId, task: d.task, parentWait: d.parent_wait, running: d.running, found: true });
         } catch (error) {
-          entries.push({ id: taskId, found: false, error: error.message });
+          entries.push({
+            id: taskId,
+            found: false,
+            notFound: error.status === 404,
+            error: error.message,
+          });
         }
       }
     } else {
@@ -190,7 +206,11 @@ async function main() {
           let line = `[host-watch ${new Date().toISOString().slice(11, 19)}] ${formatTask(e.task)}${e.parentWait ? ` | 等待父线程恢复（stage=${e.parentWait.stage}, attempts=${e.parentWait.attempts}）` : ""}`;
           console.log(line);
         } else if (opts.tasks.length) {
-          console.log(`[host-watch ${new Date().toISOString().slice(11, 19)}] ${e.id}: 尚未创建，等待中...`);
+          console.log(
+            `[host-watch ${new Date().toISOString().slice(11, 19)}] ${e.id}: ${
+              e.notFound ? "任务不存在（404），等待创建..." : `连接/读取失败：${e.error}`
+            }`,
+          );
         }
       }
     }

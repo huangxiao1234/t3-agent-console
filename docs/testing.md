@@ -34,6 +34,9 @@
 - `tests/output-policy.test.mjs`：`output_policy: strict` 新鲜非空校验、旧文件/空文件拒绝且不写经验、非法策略拒绝、注入字符/耗时事件指标。
 - `tests/run-lease.test.mjs`：跨进程运行租约阻止重复 runner、故障 PID 陈旧租约回收、完成后释放。
 - `tests/employee-memory.test.mjs` 另含：`refresh` 清理 superseded 知识块、保留任务经验、dry-run 与 `.bak` 备份。
+- `tests/incremental-events.test.mjs`：字节游标增量读取、分页 hasMore、追加只取新事件、未完成行保留、文件截断 reset。
+- `tests/preflight-api.test.mjs`：只读预检报告、计划注入预估（知识来源/字符数/不创建运行时目录）、服务端 `/api/preflight`、`/api/plan/preview`、`?includeEvents=0` 与增量事件 endpoint。
+- `npm run smoke:ui`：可选 headless Chrome/Chromium UI smoke（临时 mock 服务 + 任务列表/新建任务页“预计注入”渲染断言）；无浏览器跳过，CI static job 也运行该步。
 - `tests/cli.test.mjs`：employee-memory CLI 四入口与知识检索；host-watch help。
 - `tests/e2e-readme-mock.test.mjs`：独立进程 README 内容团队 4 步 mock E2E + 线程复用 + 经验包 + repo 不污染。
 - `tests/docs-contract.test.mjs`：资产清单/无定制/README/API/CLI/CI 契约。

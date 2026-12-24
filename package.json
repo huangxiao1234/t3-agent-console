@@ -17,6 +17,8 @@
     "test:python": "node scripts/test-python.mjs",
     "smoke:t3": "node scripts/t3-smoke.mjs",
     "test": "npm run test:node && npm run test:python",
-    "verify": "npm run check && npm test"
+    "verify": "npm run check && npm test",
+    "preflight": "node scripts/preflight.mjs",
+    "smoke:ui": "node scripts/ui-smoke.mjs"
   }
 }

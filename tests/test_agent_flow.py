@@ -582,6 +582,19 @@ class AgentFlowCliTests(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("role_file", proc.stderr)
 
+    def test_state_version_increments_and_status_reports_it(self):
+        plan = {"steps": [{"id": "a", "employee": "dev", "depends_on": []}]}
+        self.init_task(plan)
+        state = self.state()
+        self.assertGreaterEqual(state.get("state_version", 0), 1)
+        v1 = state["state_version"]
+        self.cli_json("start", "--task-dir", self.task_dir, "--step", "a")
+        state = self.state()
+        self.assertGreater(state["state_version"], v1)
+        status = self.cli_json("status", "--task-dir", self.task_dir)
+        self.assertEqual(status["state_version"], state["state_version"])
+        self.assertEqual(status["updated_at"], state["updated_at"])
+
     def test_registry_validation(self):
         template = ROOT / "engine" / "templates" / "EMPLOYEES.json"
         proc = run_cli("check-registry", "--registry", template, "--json")

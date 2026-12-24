@@ -140,6 +140,7 @@ def load_state(task_dir: str) -> Dict[str, Any]:
 
 
 def save_state(task_dir: str, state: Dict[str, Any]) -> None:
+    state["state_version"] = int(state.get("state_version") or 0) + 1
     state["updated_at"] = utcnow()
     write_json_atomic(state_path(task_dir), state)
 
@@ -457,6 +458,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         "max_retries": args.max_retries,
         "created_at": now,
         "updated_at": now,
+        "state_version": 1,
         "plan_version": 0,
         "plan_employees": {},
         "steps": [],
@@ -1110,6 +1112,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         "task_id": state.get("task_id"),
         "task_status": state.get("status"),
         "request": state.get("request"),
+        "state_version": state.get("state_version", 0),
+        "updated_at": state.get("updated_at"),
         "plan_version": state.get("plan_version"),
         "plan_employees": state.get("plan_employees") or {},
         "max_retries": state.get("max_retries"),

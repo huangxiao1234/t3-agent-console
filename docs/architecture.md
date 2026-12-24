@@ -78,6 +78,9 @@ flowchart TB
 | `lib/context-policy.mjs` | 步骤上下文策略解析：`auto` / `resume` / `fresh` / `checkpoint`，决定 `freshContext` 与注入内容 |
 | `lib/fs-lock.mjs` | 跨进程文件锁（原子 mkdir + owner pid/host + 陈旧锁回收）：任务引擎命令、员工注册表、员工线程派发租约、共享文件锁、任务运行租约（`run-<taskId>.lease`，防止同任务多进程重复执行）；锁目录 `<workspace>/.agent-flow/.locks/` |
 | `scripts/workspace-lock.mjs` | 共享文件写锁 CLI：`run --workspace <dir> --path <rel> -- <command...>`，用于并行步骤安全写同一共享报告/文件 |
+| `lib/preflight.mjs` | 只读首次使用预检 + 计划注入预估（Python/Node、工作区可写性、角色/模板/注册表/知识库、连接来源/模式；每步知识来源与预计字符） |
+| `scripts/preflight.mjs` | 预检/计划预览 CLI（`--workspace`、`--plan`、`--request`、`--json`），只读不创建任务 |
+| `scripts/ui-smoke.mjs` | 可选 headless Chrome/Chromium UI smoke：临时 mock 服务 + 任务列表/新建任务页渲染断言，无浏览器安全跳过 |
 | `scripts/host-watch.mjs` | 长任务托管：在 T3 线程前台运行以保持父线程 run 活跃；可自动后台启动 console server（继承 MCP 环境）并轮询任务进度直到终态/超时 |
 | `lib/mock-bridge.mjs` | 演示模式：模拟可复用线程、等待延迟、四行 PASS 回传 |
 | `lib/runner.mjs` | 自动推进状态机：并发派发不同员工的 ready 步骤（同员工串行），引擎/注册表写互斥，上下文策略/经验包/知识注入、wait/read、产物校验（含 `output_policy: strict` 本次生成/非空/普通文件检查）、finish/审批/阻塞、PASS 后经验归档、步骤级注入字符/耗时指标事件、跨进程运行租约 |
@@ -271,7 +274,9 @@ sequenceDiagram
   - 锁带 `owner.json`（pid/host），同机死进程锁会被自动回收；远程主机锁按过期时间回收。
   说明：不同工作区目录之间天然隔离；同一工作区内的多个对话仍共享员工/知识/任务目录，建议不同项目/对话使用不同工作区目录（这是当前的 namespace 边界），同工作区并发由上述锁防覆盖但不会隔离资产可见性。
 - **单机单实例**：`.data/config.json` 与任务目录是本地文件；多实例同时控制同一工作区需自行加锁。Runner 的任务并发只在单进程内用 `jobs` Map 去重。
-- **工作区可写性预检**：`lib/workspace.mjs::checkWorkspaceWritable` 在启动日志、`GET /api/health`（`workspaceWritable`/`workspaceWriteError`）和 `POST /api/tasks`（不可写返回 503）检查工作区/`.agent-flow` 可写性；避免服务启动后创建任务才暴露 EPERM/EACCES。
+- **工作区可写性预检**：`lib/workspace.mjs::checkWorkspaceWritable` 在启动日志、`GET /api/health`（`workspaceWritable`/`workspaceWriteError`）和 `POST /api/tasks`（不可写返回 503）检查工作区/`.agent-flow` 可写性；避免服务启动后创建任务才暴露 EPERM/EACCES。`GET /api/preflight` 使用只读模式，不创建 `.agent-flow` 或探针文件。
+- **状态版本/缓存/增量事件**：Python 引擎每次 `save_state` 递增 `state_version`，`status` 输出同时返回 `state_version`/`updated_at`；`taskDetail` 按工作区+任务+`state_version`+`updated_at`+`plan_version`+STATE stat 缓存 `engine.status`，列表按 STATE mtime/size 缓存摘要；`console-events.jsonl` 支持字节游标增量读取（仅消费完整行，截断自动 reset），前端按游标追加事件、终态降频轮询并在详情页显示最近刷新时间。
+- **首次使用预检/计划预览**：`scripts/preflight.mjs` 与 `/api/preflight` 只读汇总环境/工作区/角色/模板/注册表/知识库/连接；`/api/plan/preview` 与新建任务页显示每步知识来源和预计注入字符；`host-watch` 启动时核对 server 工作区与 `--workspace` 一致，并区分任务 404 与连接/读取失败。
 - **MCP 上下文**：Token 绑定当前 T3 Code 线程上下文（`currentThreadId`/`projectId` 自动发现）；如果从非 T3 环境启动，需要在设置里填写 Token 与可选 projectId/environmentId。父线程回合结束时 `parent_not_active` 由 Runner 自动暂停重试恢复（`parent-wait.json`），长任务建议配合 `scripts/host-watch.mjs` 保持父线程 run 活跃；T3 Code 暂无独立于线程 run 的持久 Provider Token。
 - **浏览器自动化 UI 未做 E2E 截图测试**：前端逻辑以语法检查 + API 集成测试 + 真实浏览器手工路径为主；后续可加 Playwright E2E。
 - **并发步骤**：Runner 已支持不同员工并行派发 ready 步骤，同一员工线程保持串行；引擎状态写与注册表写由 Runner 侧互斥串行化。高并发下需注意 T3 Code 线程配额/模型速率，以及外部资源（如真机）需在 DAG 中用依赖链或队列显式串行化。
