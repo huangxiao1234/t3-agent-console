@@ -1,3 +1,6 @@
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { readDispatch, markDispatch, writeApprovalResume } from "../lib/dispatch-state.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -172,3 +175,50 @@ test("legacy RUNNING step without a dispatch record blocks for manual verificati
     await removeDir(root);
   }
 });
+
+for (const phase of ["launch", "wait"]) {
+  test(`process exit during ${phase} never duplicates dispatch on restart`, async (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "dispatch-crash-"));
+    t.after(() => removeDir(root));
+    writeRole(root);
+    const dir = await setupTask(createEngine(), root, "crash", "alpha");
+    const child = spawnSync(process.execPath, [
+      fileURLToPath(new URL("./fixtures/crash-runner.mjs", import.meta.url)), root, phase,
+    ], { timeout: 30000, encoding: "utf8" });
+    assert.equal(child.status, 42, child.error?.message || child.stderr);
+    const record = readDispatch(dir, "alpha");
+    assert.equal(record.status, phase === "launch" ? "sending" : "sent");
+    const bridge = new MockBridge({ delayMs: 1 });
+    bridge.threads = new Map(readJson(path.join(root, "threads.json")));
+    let sends = 0;
+    bridge.launch = bridge.send = async () => { sends++; throw new Error("duplicate delivery"); };
+    const state = await makeRunner(root, bridge).run("crash");
+    assert.equal(sends, 0);
+    assert.equal(state.steps[0].attempt, 1);
+    assert.equal(state.status, phase === "launch" ? "BLOCKED" : "DONE", state.last_error);
+    if (phase === "launch") assert.match(state.last_error, /sending/);
+    else assert.equal(state.history[0].dispatch_id, record.dispatch_id);
+  });
+}
+
+for (const source of ["dispatch", "approval"]) {
+  test(`stale ${source} identity blocks before contacting a reused thread`, async (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "dispatch-stale-"));
+    t.after(() => removeDir(root));
+    writeRole(root);
+    const dir = await setupTask(createEngine(), root, "solo", "alpha");
+    const bridge = new StopAfterReplyBridge({ delayMs: 1 });
+    const { runner, run } = makeRunner(root, bridge);
+    bridge.onFirstReply = () => runner.stop("solo");
+    const paused = await run("solo");
+    assert.equal(paused.steps[0].status, "RUNNING");
+    if (source === "dispatch") markDispatch(dir, "alpha", { dispatch_id: "old" });
+    else writeApprovalResume(dir, { ...readDispatch(dir, "alpha"), status: "pending", dispatch_id: "old" });
+    let contacts = 0;
+    bridge.wait = bridge.read = bridge.send = async () => { contacts++; throw new Error("unexpected contact"); };
+    const result = await run("solo");
+    assert.equal(result.status, "BLOCKED");
+    assert.equal(contacts, 0);
+    assert.match(result.last_error, /不匹配/);
+  });
+}

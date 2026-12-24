@@ -96,7 +96,11 @@ test("runner retries wait on parent_not_active and extends wait deadline", async
     class FlakyWaitBridge extends MockBridge {
       async wait(args) {
         waitCalls += 1;
-        if (waitCalls === 1) throw new Error(PARENT_ERROR);
+        if (waitCalls === 1) {
+          // Even detecting an inactive parent can take longer than the step budget.
+          await new Promise((resolve) => setTimeout(resolve, 160));
+          throw new Error(PARENT_ERROR);
+        }
         return super.wait(args);
       }
     }
