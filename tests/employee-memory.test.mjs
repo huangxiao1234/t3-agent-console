@@ -10,6 +10,7 @@ import {
   formatTaskCheckpoint,
   recordEmployeeExperience,
   readEmployeeMemory,
+  refreshEmployeeMemoryFromKnowledge,
   seedEmployeeMemoryFromKnowledge,
 } from "../lib/employee-memory.mjs";
 import { searchKnowledge } from "../lib/knowledge-context.mjs";
@@ -314,6 +315,89 @@ test("seed employee memory from knowledge is idempotent", () => {
     assert.match(mem.taskIndex, /t1 \/ step1/);
     const second = seedEmployeeMemoryFromKnowledge(tmp);
     assert.equal(second[0].skipped, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("refresh employee memory drops superseded knowledge blocks while preserving task experience", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kb-refresh-"));
+  try {
+    writeKnowledgeEntry(
+      tmp,
+      "old-refresh",
+      {
+        title: "旧结论 refresh",
+        employee: "researcher-refresh",
+        task_id: "t-old",
+        step_id: "s-old",
+        tags: ["demo"],
+        created_at: "2026-12-01T00:00:00Z",
+        superseded_by: "new-refresh",
+        source_file: ".agent-flow/old/r.md",
+      },
+      "旧摘要不应保留。",
+    );
+    writeKnowledgeEntry(
+      tmp,
+      "new-refresh",
+      {
+        title: "更正结论 refresh",
+        employee: "researcher-refresh",
+        task_id: "t-new",
+        step_id: "s-new",
+        tags: ["demo"],
+        created_at: "2026-12-24T00:00:00Z",
+        source_file: ".agent-flow/new/r.md",
+      },
+      "更正摘要应被刷新写入。",
+    );
+    const dir = path.join(tmp, ".agents", "employees", "researcher-refresh");
+    fs.mkdirSync(dir, { recursive: true });
+    const oldMemory = [
+      "# 员工记忆：researcher-refresh",
+      "",
+      "> 由共享知识库历史条目种子化（仅摘要；完整证据见各条目 source_file）。",
+      "",
+      "## 2026-12-01 旧结论 refresh",
+      "- 条目: `old-refresh`",
+      "- 结论: 旧摘要不应保留。",
+      "- 来源产物: .agent-flow/old/r.md",
+      "",
+      "## 2026-12-02 task-keep / step-keep — 任务经验",
+      "- 结论: 任务自身经验应保留。",
+      "- 产物: .agent-flow/x.md",
+      "",
+    ].join("\n");
+    const oldIndex = [
+      "# 员工任务索引",
+      "",
+      "- 2026-12-01 | t-old / s-old | 旧结论 refresh | PASS | 旧摘要不应保留。 | .agent-flow/old/r.md",
+      "- 2026-12-02 | task-keep / step-keep | 任务经验 | PASS | 任务自身经验应保留。 | .agent-flow/x.md",
+      "",
+    ].join("\n");
+    fs.writeFileSync(path.join(dir, "memory.md"), oldMemory, "utf8");
+    fs.writeFileSync(path.join(dir, "task-index.md"), oldIndex, "utf8");
+
+    const dry = refreshEmployeeMemoryFromKnowledge(tmp, { dryRun: true });
+    assert.equal(dry.length, 1);
+    assert.equal(dry[0].changed, true);
+    assert.equal(dry[0].removed_blocks, 1);
+    assert.equal(fs.readFileSync(path.join(dir, "memory.md"), "utf8"), oldMemory, "dry-run must not modify files");
+
+    const res = refreshEmployeeMemoryFromKnowledge(tmp);
+    assert.equal(res[0].changed, true);
+    const mem = fs.readFileSync(path.join(dir, "memory.md"), "utf8");
+    assert.match(mem, /任务自身经验应保留/);
+    assert.doesNotMatch(mem, /旧结论 refresh|旧摘要不应保留/);
+    assert.match(mem, /更正结论 refresh/);
+    assert.match(mem, /更正摘要应被刷新写入/);
+    const idx = fs.readFileSync(path.join(dir, "task-index.md"), "utf8");
+    assert.match(idx, /任务经验/);
+    assert.doesNotMatch(idx, /旧结论 refresh/);
+    assert.match(idx, /更正结论 refresh/);
+    assert.ok(fs.existsSync(path.join(dir, "memory.md.bak")));
+    assert.ok(fs.existsSync(path.join(dir, "task-index.md.bak")));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

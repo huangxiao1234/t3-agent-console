@@ -5,6 +5,7 @@ import {
   formatEmployeeMemoryForPrompt,
   readEmployeeMemory,
   recordEmployeeExperience,
+  refreshEmployeeMemoryFromKnowledge,
   seedEmployeeMemoryFromKnowledge,
 } from "../lib/employee-memory.mjs";
 import { loadKnowledgeEntries, searchKnowledge } from "../lib/knowledge-context.mjs";
@@ -139,6 +140,19 @@ function cmdSeed(flags) {
   }
 }
 
+function cmdRefresh(flags) {
+  const report = refreshEmployeeMemoryFromKnowledge(ROOT, { dryRun: Boolean(flags["dry-run"] || flags.dryRun) });
+  if (!report.length) {
+    console.log("没有可刷新的员工经验包");
+    return;
+  }
+  for (const item of report) {
+    console.log(
+      `${item.employee_id}: removed_blocks=${item.removed_blocks} active_entries=${item.active_entries} removed_index=${item.removed_index_lines} added_index=${item.added_index_lines} changed=${item.changed}${item.dry_run ? " (dry-run)" : ""}`,
+    );
+  }
+}
+
 function cmdKnowledge(flags) {
   const query = flags.q || flags.query || "";
   if (!query) {
@@ -165,6 +179,7 @@ function main() {
   if (command === "search") return cmdSearch(positionals[0], positionals.slice(1).join(" "));
   if (command === "add") return cmdAdd(flags);
   if (command === "seed") return cmdSeed(flags);
+  if (command === "refresh") return cmdRefresh(flags);
   if (command === "knowledge") return cmdKnowledge(flags);
   if (command === "preview") return cmdPreview(positionals[0]);
   console.log(`用法:
@@ -174,6 +189,7 @@ function main() {
   node scripts/employee-memory.mjs preview <employee_id>
   node scripts/employee-memory.mjs add --employee <id> --task <task_id> --step <step_id> --title "<标题>" --summary "<摘要>" [--facts "..."] [--methods "..."] [--pitfalls "..."] [--source-file <path>] [--inbox <file>]
   node scripts/employee-memory.mjs seed [--force]
+  node scripts/employee-memory.mjs refresh [--dry-run]
   node scripts/employee-memory.mjs knowledge [--q "<关键词>"] [--limit 3]
 
 工作区优先级: --workspace <dir> > AGENT_FLOW_WORKSPACE > AGENT_CONSOLE_WORKSPACE > 当前目录`);

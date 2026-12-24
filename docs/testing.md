@@ -31,6 +31,9 @@
 - `tests/role-override.test.mjs`：`step.role_file` / plan `role_file` 覆盖优先级，注册表默认角色不被修改，缺失角色明确失败。
 - `tests/preflight.test.mjs`：工作区可写性检查、`/api/health` 可写状态、不可写工作区创建任务返回 503。
 - `tests/workspace-lock.test.mjs`：共享文件锁 CLI 跨进程串行、退出码传播、锁清理。
+- `tests/output-policy.test.mjs`：`output_policy: strict` 新鲜非空校验、旧文件/空文件拒绝且不写经验、非法策略拒绝、注入字符/耗时事件指标。
+- `tests/run-lease.test.mjs`：跨进程运行租约阻止重复 runner、故障 PID 陈旧租约回收、完成后释放。
+- `tests/employee-memory.test.mjs` 另含：`refresh` 清理 superseded 知识块、保留任务经验、dry-run 与 `.bak` 备份。
 - `tests/cli.test.mjs`：employee-memory CLI 四入口与知识检索；host-watch help。
 - `tests/e2e-readme-mock.test.mjs`：独立进程 README 内容团队 4 步 mock E2E + 线程复用 + 经验包 + repo 不污染。
 - `tests/docs-contract.test.mjs`：资产清单/无定制/README/API/CLI/CI 契约。

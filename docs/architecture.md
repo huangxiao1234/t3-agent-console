@@ -73,14 +73,14 @@ flowchart TB
 | `lib/engine.mjs` | 以工作区为 cwd 调用 `python3 engine/agent_flow.py ... --json`，封装 init/plan/ready/start/finish/reset/block/approval/validate |
 | `lib/t3-mcp-client.mjs` | MCP 初始化（`initialize` + `notifications/initialized`）、`mcp-session-id`、JSON/SSE 响应解析、`tools/call`、会话过期重试 |
 | `lib/t3-bridge.mjs` | T3 线程操作封装、`buildStepPrompt`（含经验包/知识 Top-k/checkpoint/经验卡 inbox 注入）、`parseProtocol` 四行协议解析、最新 assistant 消息提取 |
-| `lib/employee-memory.mjs` | 员工长期经验包（`.agents/employees/<id>/`：`memory.md`/`task-index.md` PASS 后自动生成，`playbook.md` 按需由 inbox 方法/踩坑或 seed 生成）：读/尾部截断/注入、记录、inbox 经验卡解析归档、从共享知识库种子化 |
+| `lib/employee-memory.mjs` | 员工长期经验包（`.agents/employees/<id>/`：`memory.md`/`task-index.md` PASS 后自动生成，`playbook.md` 按需由 inbox 方法/踩坑或 seed 生成）：读/尾部截断/注入、记录、inbox 经验卡解析归档、从共享知识库种子化、`refresh` 清理已取代知识块并保留任务经验 |
 | `lib/knowledge-context.mjs` | 共享知识库条目解析（含 `supersedes`/`superseded_by`/`erratum`/`updated_at`）、关键词 Top-k 检索与摘要注入；默认过滤已取代条目，erratum 带警示 |
 | `lib/context-policy.mjs` | 步骤上下文策略解析：`auto` / `resume` / `fresh` / `checkpoint`，决定 `freshContext` 与注入内容 |
-| `lib/fs-lock.mjs` | 跨进程文件锁（原子 mkdir + owner pid/host + 陈旧锁回收）：任务引擎命令、员工注册表、员工线程派发租约、共享文件锁；锁目录 `<workspace>/.agent-flow/.locks/` |
+| `lib/fs-lock.mjs` | 跨进程文件锁（原子 mkdir + owner pid/host + 陈旧锁回收）：任务引擎命令、员工注册表、员工线程派发租约、共享文件锁、任务运行租约（`run-<taskId>.lease`，防止同任务多进程重复执行）；锁目录 `<workspace>/.agent-flow/.locks/` |
 | `scripts/workspace-lock.mjs` | 共享文件写锁 CLI：`run --workspace <dir> --path <rel> -- <command...>`，用于并行步骤安全写同一共享报告/文件 |
 | `scripts/host-watch.mjs` | 长任务托管：在 T3 线程前台运行以保持父线程 run 活跃；可自动后台启动 console server（继承 MCP 环境）并轮询任务进度直到终态/超时 |
 | `lib/mock-bridge.mjs` | 演示模式：模拟可复用线程、等待延迟、四行 PASS 回传 |
-| `lib/runner.mjs` | 自动推进状态机：并发派发不同员工的 ready 步骤（同员工串行），引擎/注册表写互斥，上下文策略/经验包/知识注入、wait/read、产物校验、finish/审批/阻塞、PASS 后经验归档 |
+| `lib/runner.mjs` | 自动推进状态机：并发派发不同员工的 ready 步骤（同员工串行），引擎/注册表写互斥，上下文策略/经验包/知识注入、wait/read、产物校验（含 `output_policy: strict` 本次生成/非空/普通文件检查）、finish/审批/阻塞、PASS 后经验归档、步骤级注入字符/耗时指标事件、跨进程运行租约 |
 | `engine/agent_flow.py` | 来自 `t3-agent-flow` 的通用确定性引擎，见其 CLI 文档 |
 | `lib/templates.mjs` | 模板/角色清单解耦加载：仓库内置 `templates/plans.json` + 工作区 `.agents/templates/plans.json` 合并；角色列表合并仓库 `assets/roles/` 与工作区 `.agents/roles/` |
 | `public/app.js` | 原生 SPA：hash 路由、轮询、模板/计划构建器、DAG、任务详情、审批、重置、设置 |

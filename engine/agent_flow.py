@@ -45,6 +45,7 @@ PLAN_STEP_KEYS = {
     "max_retries",
     "context_policy",
     "role_file",
+    "output_policy",
 }
 CONTEXT_POLICIES = {"auto", "resume", "fresh", "checkpoint"}
 
@@ -159,6 +160,7 @@ def _new_step_state(spec: Dict[str, Any], default_max_retries: int) -> Dict[str,
         "max_retries": max_retries,
         "context_policy": spec.get("context_policy", "auto"),
         "role_file": spec.get("role_file", ""),
+        "output_policy": spec.get("output_policy", "compat"),
         "status": "PENDING",
         "attempt": 0,
         "retry_count": 0,
@@ -249,6 +251,9 @@ def normalize_plan(plan_data: Any, default_max_retries: int) -> List[Dict[str, A
         if not isinstance(role_file, str):
             raise FlowError(f"{where}.role_file 必须是字符串")
         role_file = role_file.strip()
+        output_policy = raw.get("output_policy", "compat")
+        if not isinstance(output_policy, str) or output_policy not in ("compat", "strict"):
+            raise FlowError(f"{where}.output_policy 必须是 compat 或 strict")
 
         normalized.append(
             {
@@ -263,6 +268,7 @@ def normalize_plan(plan_data: Any, default_max_retries: int) -> List[Dict[str, A
                 "max_retries": effective_retries,
                 "context_policy": context_policy,
                 "role_file": role_file,
+                "output_policy": output_policy,
             }
         )
 
