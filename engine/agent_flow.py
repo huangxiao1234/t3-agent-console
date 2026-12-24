@@ -33,21 +33,12 @@ STEP_STATUSES = ("PENDING", "RUNNING", "PASS", "BLOCKED", "SKIPPED")
 STEP_RESULTS = ("PASS", "FAIL", "BLOCKED", "SKIP")
 REGISTRY_STATUSES = ("uninitialized", "active", "retired")
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
-PLAN_STEP_KEYS = {
-    "id",
-    "title",
-    "employee",
-    "depends_on",
-    "instructions",
-    "inputs",
-    "outputs",
-    "acceptance",
-    "max_retries",
-    "context_policy",
-    "role_file",
-    "output_policy",
-}
-CONTEXT_POLICIES = {"auto", "resume", "fresh", "checkpoint"}
+STEP_SCHEMA = json.loads(Path(__file__).with_name("step.schema.json").read_text(encoding="utf-8"))
+STEP_FIELDS = STEP_SCHEMA["properties"]
+PLAN_STEP_KEYS = set(STEP_FIELDS)
+CONTEXT_POLICIES = set(STEP_FIELDS["context_policy"]["enum"])
+OUTPUT_POLICIES = set(STEP_FIELDS["output_policy"]["enum"])
+STEP_DEFAULTS = {key: field["default"] for key, field in STEP_FIELDS.items() if "default" in field}
 
 
 class FlowError(Exception):
@@ -159,9 +150,9 @@ def _new_step_state(spec: Dict[str, Any], default_max_retries: int) -> Dict[str,
         "outputs": list(spec["outputs"]),
         "acceptance": list(spec["acceptance"]),
         "max_retries": max_retries,
-        "context_policy": spec.get("context_policy", "auto"),
-        "role_file": spec.get("role_file", ""),
-        "output_policy": spec.get("output_policy", "compat"),
+        "context_policy": spec.get("context_policy", STEP_DEFAULTS["context_policy"]),
+        "role_file": spec.get("role_file", STEP_DEFAULTS["role_file"]),
+        "output_policy": spec.get("output_policy", STEP_DEFAULTS["output_policy"]),
         "status": "PENDING",
         "attempt": 0,
         "retry_count": 0,
@@ -243,17 +234,17 @@ def normalize_plan(plan_data: Any, default_max_retries: int) -> List[Dict[str, A
         effective_retries = (
             default_max_retries if max_retries is None else max_retries
         )
-        context_policy = raw.get("context_policy", "auto")
+        context_policy = raw.get("context_policy", STEP_DEFAULTS["context_policy"])
         if not isinstance(context_policy, str) or context_policy not in CONTEXT_POLICIES:
             raise FlowError(
                 f"{where}.context_policy 必须是 {', '.join(sorted(CONTEXT_POLICIES))} 之一"
             )
-        role_file = raw.get("role_file", "")
+        role_file = raw.get("role_file", STEP_DEFAULTS["role_file"])
         if not isinstance(role_file, str):
             raise FlowError(f"{where}.role_file 必须是字符串")
         role_file = role_file.strip()
-        output_policy = raw.get("output_policy", "compat")
-        if not isinstance(output_policy, str) or output_policy not in ("compat", "strict"):
+        output_policy = raw.get("output_policy", STEP_DEFAULTS["output_policy"])
+        if not isinstance(output_policy, str) or output_policy not in OUTPUT_POLICIES:
             raise FlowError(f"{where}.output_policy 必须是 compat 或 strict")
 
         normalized.append(
@@ -522,7 +513,11 @@ def _apply_plan(
     new_steps: List[Dict[str, Any]] = []
     for spec in specs:
         existing = old_by_id.get(spec["id"])
-        if existing is not None and _step_definition_matches(existing, spec):
+        employee = spec["employee"]
+        old_meta = (state.get("plan_employees") or {}).get(employee, {})
+        new_meta = employees_meta.get(employee, {})
+        same_role = bool(spec.get("role_file")) or old_meta.get("role_file") == new_meta.get("role_file")
+        if existing is not None and same_role and _step_definition_matches(existing, spec):
             if existing.get("max_retries") != spec.get("max_retries"):
                 # Retry budget is an execution control, not part of the step's
                 # work definition. Update it without invalidating completed work.
@@ -625,23 +620,12 @@ def _apply_plan(
 
 
 def _step_definition_matches(existing: Dict[str, Any], spec: Dict[str, Any]) -> bool:
-    keys = (
-        "title",
-        "employee",
-        "depends_on",
-        "instructions",
-        "inputs",
-        "outputs",
-        "acceptance",
-        "context_policy",
+    # All normalized work fields invalidate results by default. Retry budget
+    # is updated in place by _apply_plan. Old states predate some defaults.
+    return all(
+        existing.get(key, STEP_DEFAULTS.get(key)) == value
+        for key, value in spec.items() if key not in {"id", "max_retries"}
     )
-    for key in keys:
-        existing_value = existing.get(key)
-        if key == "context_policy" and existing_value is None:
-            existing_value = "auto"
-        if existing_value != spec.get(key):
-            return False
-    return True
 
 
 def cmd_plan(args: argparse.Namespace) -> int:

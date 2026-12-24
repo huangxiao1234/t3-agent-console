@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -6,7 +7,7 @@ import path from "node:path";
 import { createEngine } from "../lib/engine.mjs";
 import { MockBridge } from "../lib/mock-bridge.mjs";
 import { createTaskRunner } from "../lib/runner.mjs";
-import { lockPathForRunLease } from "../lib/fs-lock.mjs";
+import { lockPathForRunLease, tryAcquireRunLease, activeRunOwner } from "../lib/fs-lock.mjs";
 import { taskDirOf, taskStatePath } from "../lib/workspace.mjs";
 
 function setupPlan(root, taskId) {
@@ -96,5 +97,28 @@ test("stale run lease from dead pid is reclaimed", async () => {
     assert.equal(fs.existsSync(leasePath), false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("another process cannot acquire a live lease and delayed release cannot delete its successor", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "lease-owner-"));
+  try {
+    const first = tryAcquireRunLease(root, "demo");
+    const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
+      import { tryAcquireRunLease } from "${new URL("../lib/fs-lock.mjs", import.meta.url)}";
+      const lease = tryAcquireRunLease(process.argv[1], "demo");
+      console.log(lease.acquired ? "duplicate" : lease.owner.leaseId);
+    `, root], { encoding: "utf8" });
+    assert.equal(child.status, 0, child.stderr);
+    assert.equal(child.stdout.trim(), first.owner.leaseId);
+    fs.rmSync(first.lockPath, { recursive: true });
+    const second = tryAcquireRunLease(root, "demo");
+    first.release();
+    first.release();
+    assert.equal(activeRunOwner(root, "demo").leaseId, second.owner.leaseId);
+    assert.equal(tryAcquireRunLease(root, "demo").acquired, false);
+    second.release();
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

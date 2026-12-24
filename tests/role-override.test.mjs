@@ -56,13 +56,13 @@ test("step.role_file and plan role_file override per task without mutating regis
     await runTask(tmp, bridge, {
       taskId: "role-t1",
       planRoleFile: ".agents/roles/plan1.md",
-      stepRoleFile: "",
+      stepRoleFile: ".agents/roles/step.md",
     });
     let reg = readJson(registryPathOf(tmp), "employees.json");
     assert.equal(reg.employees.analyst.role, "分析师");
     assert.equal(reg.employees.analyst.role_file, ".agents/roles/plan1.md");
     let prompt = bridge.threads.get(reg.employees.analyst.threadId).prompt;
-    assert.match(prompt, /\.agents\/roles\/plan1\.md/);
+    assert.match(prompt, /\.agents\/roles\/step\.md/);
 
     // Task 2: step.role_file wins over plan role_file; registry default must stay unchanged.
     await runTask(tmp, bridge, {

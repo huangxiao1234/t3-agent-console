@@ -1,3 +1,4 @@
+import { snapshotOutputs, validateOutputs } from "../lib/output-validator.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -113,4 +114,16 @@ test("invalid output_policy is rejected by engine plan validation", async () => 
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("strict output rejects an unchanged file even inside the timestamp tolerance", (t) => {
+  const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), "strict-snapshot-"));
+  t.after(() => fs.rmSync(workspaceRoot, { recursive: true, force: true }));
+  const step = { outputs: ["out"], output_policy: "strict" };
+  fs.writeFileSync(path.join(workspaceRoot, "out"), "existing");
+  const baseline = snapshotOutputs(workspaceRoot, step);
+  const args = { workspaceRoot, step, artifact: "NONE", startedAtMs: Date.now(), baseline };
+  assert.equal(validateOutputs(args).missing.length, 1);
+  fs.writeFileSync(path.join(workspaceRoot, "out"), "updated content");
+  assert.deepEqual(validateOutputs(args).missing, []);
 });

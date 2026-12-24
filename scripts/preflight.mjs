@@ -56,6 +56,7 @@ function main() {
   if (opts.plan) {
     const plan = JSON.parse(fs.readFileSync(opts.plan, "utf8"));
     report.plan_preview = previewPlanInjection({
+      mode: config.mode,
       workspaceRoot: config.workspaceRoot,
       request: opts.request,
       plan,

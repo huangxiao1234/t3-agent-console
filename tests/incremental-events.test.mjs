@@ -53,3 +53,32 @@ test("readEventsIncremental follows byte cursor, handles partial lines and trunc
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("tail and cursor reads stay bounded and detect a replaced file", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "events-tail-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dir = taskDirOf(root, "demo");
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, "console-events.jsonl");
+  const lines = Array.from({ length: 20000 }, (_, i) => JSON.stringify({ i, text: "日志".repeat(20) }) + "\n").join("");
+  fs.writeFileSync(file, lines + '{"i":');
+  const read = fs.readSync;
+  let bytes = 0;
+  t.mock.method(fs, "readSync", (...args) => {
+    const n = read(...args);
+    bytes += n;
+    return n;
+  });
+  const tail = readEventsIncremental(root, "demo", { tail: true, limit: 250 });
+  assert.equal(tail.events[0].i, 19750);
+  assert.equal(tail.events.at(-1).i, 19999);
+  assert.equal(tail.nextOffset, Buffer.byteLength(lines));
+  const page = readEventsIncremental(root, "demo", { offset: 0, limit: 500 });
+  assert.equal(page.events.at(-1).i, 499);
+  assert.ok(bytes <= 4 * 65536, String(bytes));
+  fs.renameSync(file, file + ".old");
+  fs.writeFileSync(file, lines);
+  const reset = readEventsIncremental(root, "demo", { offset: page.nextOffset, fileId: page.fileId });
+  assert.equal(reset.reset, true);
+  assert.equal(reset.events[0].i, 0);
+});

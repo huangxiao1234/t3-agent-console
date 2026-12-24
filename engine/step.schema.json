@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent Flow plan step",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "employee"],
+  "properties": {
+    "id": { "$ref": "#/$defs/id" },
+    "employee": { "$ref": "#/$defs/id" },
+    "title": { "type": "string", "minLength": 1 },
+    "instructions": { "type": "string", "default": "" },
+    "depends_on": { "type": "array", "items": { "$ref": "#/$defs/id" } },
+    "inputs": { "$ref": "#/$defs/strings" },
+    "outputs": { "$ref": "#/$defs/strings" },
+    "acceptance": { "$ref": "#/$defs/strings" },
+    "max_retries": { "type": ["integer", "null"], "minimum": 0 },
+    "role_file": { "type": "string", "default": "" },
+    "context_policy": { "enum": ["auto", "resume", "fresh", "checkpoint"], "default": "auto" },
+    "output_policy": { "enum": ["compat", "strict"], "default": "compat" }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$" },
+    "strings": { "type": "array", "items": { "type": "string" } }
+  }
+}

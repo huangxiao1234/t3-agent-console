@@ -21,6 +21,8 @@ function findBrowser() {
   const envBin = process.env.CHROME_BIN || process.env.CHROME_PATH;
   const candidates = [
     envBin,
+    ...[process.env.PROGRAMFILES, process.env["PROGRAMFILES(X86)"], process.env.LOCALAPPDATA]
+      .filter(Boolean).map((dir) => path.join(dir, "Google/Chrome/Application/chrome.exe")),
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     "/Applications/Chromium.app/Contents/MacOS/Chromium",
     "/usr/bin/google-chrome",
@@ -166,8 +168,10 @@ async function main() {
     const checks = [];
     const dashboardDom = await dumpDom(browser, `${base}/#/tasks`);
     checks.push({ page: "tasks", ok: /T3 Agent Console/.test(dashboardDom), hasTask: dashboardDom.includes(taskId), size: dashboardDom.length });
+    const detailDom = await dumpDom(browser, `${base}/#/task/${taskId}`);
+    checks.push({ page: "detail", ok: detailDom.includes('class="event-msg"') && detailDom.includes(taskId), size: detailDom.length });
     const newDom = await dumpDom(browser, `${base}/#/new`);
-    checks.push({ page: "new", ok: /T3 Agent Console/.test(newDom), hasPreview: /预计注入/.test(newDom), size: newDom.length });
+    checks.push({ page: "new", ok: /T3 Agent Console/.test(newDom), hasPreview: /预计注入/.test(newDom) && newDom.includes('data-step-field="output_policy"'), size: newDom.length });
     const ok = checks.every((c) => c.ok && (c.hasTask !== false) && (c.hasPreview !== false));
     const result = { ok, skipped: false, browser, taskId, checks };
     console.log(asJson ? JSON.stringify(result, null, 2) : `[ui-smoke] ${ok ? "PASS" : "FAIL"} browser=${browser} task=${taskId} checks=${JSON.stringify(checks)}`);

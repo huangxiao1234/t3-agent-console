@@ -37,16 +37,21 @@ jobs:
         run: npm run test:cli
       - name: README mock E2E smoke
         run: npm run test:e2e
-      - name: Headless UI smoke (skips if no browser)
-        run: npm run smoke:ui
+      - name: Headless UI smoke
+        run: npm run smoke:ui -- --require-browser
 
   test:
     name: Tests (Node ${{ matrix.node }} / Python ${{ matrix.python }})
-    runs-on: ubuntu-22.04
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-22.04]
+        include:
+          - os: windows-latest
+            node: "24"
+            python: "3.11"
         node: ["18", "20", "24"]
         python: ["3.9", "3.11"]
     steps:

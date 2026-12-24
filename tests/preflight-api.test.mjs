@@ -1,3 +1,4 @@
+import { tryAcquireRunLease } from "../lib/fs-lock.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -71,6 +72,12 @@ test("preflight report and plan preview are read-only and report knowledge/role 
     assert.equal(preview.steps[0].knowledge_entries.length, 1);
     assert.ok(preview.steps[0].knowledge_chars > 0);
     assert.ok(preview.steps[0].estimated_prompt_chars > preview.steps[0].knowledge_chars);
+    plan.steps[0].context_policy = "resume";
+    const resumed = previewPlanInjection({ workspaceRoot: tmp, plan }).steps[0];
+    assert.equal(resumed.context_mode, "resume");
+    assert.equal(resumed.knowledge_chars + resumed.employee_memory_chars, 0);
+    plan.steps[0].context_policy = "checkpoint";
+    assert.ok(previewPlanInjection({ workspaceRoot: tmp, plan }).steps[0].checkpoint_chars > 0);
     assert.equal(fs.existsSync(path.join(tmp, ".agent-flow")), false, "preview must not create task runtime dirs");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -136,6 +143,17 @@ test("server exposes preflight/plan preview and incremental event cursor", async
     assert.equal("events" in detail, false);
     assert.ok(detail.fetchedAt);
     assert.ok(Number.isInteger(detail.stateVersion));
+
+    const lease = tryAcquireRunLease(workspace, "preflight-task");
+    try {
+      const external = await (await fetch(`${base}/api/tasks/preflight-task`)).json();
+      assert.equal(external.running, true);
+      assert.equal(external.canStop, false);
+      const stop = await fetch(`${base}/api/tasks/preflight-task/stop`, { method: "POST" });
+      assert.equal(stop.status, 409);
+    } finally {
+      lease.release();
+    }
 
     const eventsRes = await fetch(`${base}/api/tasks/preflight-task/events?offset=0&limit=2`);
     const first = await eventsRes.json();

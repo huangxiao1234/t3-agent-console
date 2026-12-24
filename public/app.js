@@ -1,3 +1,5 @@
+import { syncTaskEvents } from "./task-events.js";
+
 const ICONS = {
   dashboard:
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>',
@@ -346,7 +348,7 @@ async function refreshRouteData() {
   } else if (route.name === "task") {
     try {
       const detail = await api(`/api/tasks/${encodeURIComponent(route.id)}?includeEvents=0`);
-      const events = await syncTaskEvents(route.id, state.taskEventsTaskId !== route.id);
+      const events = await syncTaskEvents(state, api, route.id);
       detail.events = events;
       state.taskDetail = detail;
       state.taskDetailLastRefresh = detail.fetchedAt || new Date().toISOString();
@@ -488,35 +490,6 @@ function stopPolling() {
   state.pollTimer = null;
 }
 
-async function syncTaskEvents(taskId, reset = false) {
-  if (reset || state.taskEventsTaskId !== taskId) {
-    state.taskEvents = [];
-    state.taskEventsCursor = 0;
-    state.taskEventsTaskId = taskId;
-  }
-  for (let page = 0; page < 5; page += 1) {
-    const offset = reset && page === 0 ? 0 : state.taskEventsCursor;
-    const data = await api(
-      `/api/tasks/${encodeURIComponent(taskId)}/events?offset=${offset}&limit=500`,
-    );
-    if (data.reset) {
-      state.taskEvents = [];
-      state.taskEventsCursor = 0;
-    }
-    if (Array.isArray(data.events) && data.events.length) {
-      state.taskEvents.push(...data.events);
-      if (state.taskEvents.length > 2000) {
-        state.taskEvents = state.taskEvents.slice(-2000);
-      }
-    }
-    state.taskEventsCursor = Number.isFinite(Number(data.nextOffset))
-      ? Number(data.nextOffset)
-      : state.taskEventsCursor;
-    if (!data.hasMore) break;
-  }
-  return state.taskEvents.slice(-250);
-}
-
 function isFormFocused() {
   const el = document.activeElement;
   if (!el || !el.closest) return false;
@@ -555,7 +528,8 @@ async function pollTask(force = false) {
   state.refreshing = true;
   try {
     const detail = await api(`/api/tasks/${encodeURIComponent(taskId)}?includeEvents=0`);
-    const events = await syncTaskEvents(taskId, false);
+    if (state.route.name !== "task" || state.route.id !== taskId) return;
+    const events = await syncTaskEvents(state, api, taskId);
     if (state.route.name !== "task" || state.route.id !== taskId) return;
     detail.events = events;
     state.taskDetail = detail;
@@ -1052,7 +1026,9 @@ function renderTaskDetailPage() {
       <div class="detail-actions">
         <button class="btn ghost" data-action="refresh">${icon("refresh")} 刷新</button>
         ${
-          running
+          running && detail.canStop === false
+            ? '<span class="chip">其他进程正在运行</span>'
+            : running
             ? `<button class="btn danger" data-action="stop-task" data-task="${esc(task.id)}">${icon("stop")} 停止自动推进</button>`
             : `<button class="btn primary" data-action="run-task" data-task="${esc(task.id)}" ${runDisabled ? "disabled" : ""} title="${runDisabled ? "当前状态不可自动推进（WAITING_APPROVAL / BLOCKED / DONE 需先处理）" : ""}">${icon("play")} ${esc(runLabel)}</button>`
         }
@@ -1358,6 +1334,19 @@ function renderNewTaskPage() {
           <div class="field">
             <label>上下文策略 context_policy</label>
             <select class="input input-sm" data-step-index="${idx}" data-step-field="context_policy">${policyOptions}</select>
+          </div>
+        </div>
+        <div class="form-grid" style="margin-top:10px">
+          <div class="field">
+            <label>步骤角色文件（可选）</label>
+            <input class="input input-sm mono" data-step-index="${idx}" data-step-field="role_file" value="${esc(step.role_file || "")}" placeholder="沿用员工角色" />
+          </div>
+          <div class="field">
+            <label>输出校验</label>
+            <select class="input input-sm" data-step-index="${idx}" data-step-field="output_policy">
+              <option value="compat">兼容 · 检查文件是否存在</option>
+              <option value="strict" ${step.output_policy === "strict" ? "selected" : ""}>严格 · 检查非空和本次更新</option>
+            </select>
           </div>
         </div>
         <div class="field" style="margin-top:10px">

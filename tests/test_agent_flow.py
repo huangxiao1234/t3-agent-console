@@ -209,6 +209,21 @@ class AgentFlowCliTests(unittest.TestCase):
         self.cli_json("start", "--task-dir", self.task_dir, "--step", "c")
         self.assertEqual(self.state()["steps"][2]["status"], "RUNNING")
 
+    def test_replace_execution_policy_invalidates_completed_work(self):
+        step = {"id": "a", "employee": "dev", "depends_on": [], "instructions": "build"}
+        plan = {"employees": {"dev": {"role_file": "dev.md"}}, "steps": [step]}
+        self.init_task(plan)
+        for field, value in [("role_file", "new.md"), ("output_policy", "strict")]:
+            self.cli_json("start", "--task-dir", self.task_dir, "--step", "a")
+            self.cli_json("finish", "--task-dir", self.task_dir, "--step", "a",
+                          "--result", "PASS", "--summary", "ok")
+            step[field] = value
+            self.cli_json("plan", "--task-dir", self.task_dir, "--replace",
+                          "--plan", write_json(self.tmp / "next.json", plan))
+            updated = self.state()["steps"][0]
+            self.assertEqual(updated[field], value)
+            self.assertEqual(updated["status"], "PENDING")
+
     def test_plan_replace_preserves_identical_steps_and_resets_changed(self):
         plan_v1 = {
             "employees": {

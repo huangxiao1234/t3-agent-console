@@ -80,7 +80,7 @@ flowchart TB
 | `scripts/workspace-lock.mjs` | 共享文件写锁 CLI：`run --workspace <dir> --path <rel> -- <command...>`，用于并行步骤安全写同一共享报告/文件 |
 | `lib/preflight.mjs` | 只读首次使用预检 + 计划注入预估（Python/Node、工作区可写性、角色/模板/注册表/知识库、连接来源/模式；每步知识来源与预计字符） |
 | `scripts/preflight.mjs` | 预检/计划预览 CLI（`--workspace`、`--plan`、`--request`、`--json`），只读不创建任务 |
-| `scripts/ui-smoke.mjs` | 可选 headless Chrome/Chromium UI smoke：临时 mock 服务 + 任务列表/新建任务页渲染断言，无浏览器安全跳过 |
+| `scripts/ui-smoke.mjs` | 可选 headless Chrome/Chromium UI smoke：临时 mock 服务 + 任务列表、详情日志、新建任务页渲染断言，CI 强制要求浏览器 |
 | `scripts/host-watch.mjs` | 长任务托管：在 T3 线程前台运行以保持父线程 run 活跃；可自动后台启动 console server（继承 MCP 环境）并轮询任务进度直到终态/超时 |
 | `lib/mock-bridge.mjs` | 演示模式：模拟可复用线程、等待延迟、四行 PASS 回传 |
 | `lib/runner.mjs` | 自动推进状态机：并发派发不同员工的 ready 步骤（同员工串行），引擎/注册表写互斥，上下文策略/经验包/知识注入、wait/read、产物校验（含 `output_policy: strict` 本次生成/非空/普通文件检查）、finish/审批/阻塞、PASS 后经验归档、步骤级注入字符/耗时指标事件、跨进程运行租约 |
@@ -271,9 +271,9 @@ sequenceDiagram
   - `task-<id>.lock`：`lib/engine.mjs` 每次调用 `agent_flow.py` 都持有，保证跨进程引擎状态写串行；
   - `registry.lock`：Runner 读-改-写 `employees.json` 时持有；
   - `employee-<id>.lock`：Runner 派发/等待某员工步骤期间持有，保证同一 T3 员工线程同一时刻只处理一个 turn（跨进程租约）；
-  - 锁带 `owner.json`（pid/host），同机死进程锁会被自动回收；远程主机锁按过期时间回收。
+  - 锁带唯一的 `owner-<uuid>.json`（pid/host），兼容读取旧版 `owner.json`，同机死进程锁会被自动回收；远程主机锁按过期时间回收。
   说明：不同工作区目录之间天然隔离；同一工作区内的多个对话仍共享员工/知识/任务目录，建议不同项目/对话使用不同工作区目录（这是当前的 namespace 边界），同工作区并发由上述锁防覆盖但不会隔离资产可见性。
-- **单机单实例**：`.data/config.json` 与任务目录是本地文件；多实例同时控制同一工作区需自行加锁。Runner 的任务并发只在单进程内用 `jobs` Map 去重。
+- **同机多进程**共享工作区时，每个任务由 `run-<taskId>.lease` 选定执行者。列表和详情结合租约判断运行状态，只有启动它的进程能停止它，其他进程返回 HTTP 409。锁目录在写入唯一标识后原子发布，持有者定期更新文件时间，释放时只删除本代文件及空目录。升级前应结束旧版本进程，避免旧版递归删锁。跨主机网络分区和共享盘语义未验证。
 - **工作区可写性预检**：`lib/workspace.mjs::checkWorkspaceWritable` 在启动日志、`GET /api/health`（`workspaceWritable`/`workspaceWriteError`）和 `POST /api/tasks`（不可写返回 503）检查工作区/`.agent-flow` 可写性；避免服务启动后创建任务才暴露 EPERM/EACCES。`GET /api/preflight` 使用只读模式，不创建 `.agent-flow` 或探针文件。
 - **状态版本/缓存/增量事件**：Python 引擎每次 `save_state` 递增 `state_version`，`status` 输出同时返回 `state_version`/`updated_at`；`taskDetail` 按工作区+任务+`state_version`+`updated_at`+`plan_version`+STATE stat 缓存 `engine.status`，列表按 STATE mtime/size 缓存摘要；`console-events.jsonl` 支持字节游标增量读取（仅消费完整行，截断自动 reset），前端按游标追加事件、终态降频轮询并在详情页显示最近刷新时间。
 - **首次使用预检/计划预览**：`scripts/preflight.mjs` 与 `/api/preflight` 只读汇总环境/工作区/角色/模板/注册表/知识库/连接；`/api/plan/preview` 与新建任务页显示每步知识来源和预计注入字符；`host-watch` 启动时核对 server 工作区与 `--workspace` 一致，并区分任务 404 与连接/读取失败。
@@ -282,3 +282,22 @@ sequenceDiagram
 - **并发步骤**：Runner 已支持不同员工并行派发 ready 步骤，同一员工线程保持串行；引擎状态写与注册表写由 Runner 侧互斥串行化。高并发下需注意 T3 Code 线程配额/模型速率，以及外部资源（如真机）需在 DAG 中用依赖链或队列显式串行化。
 - **资产解耦（基础框架 vs 用户使用新增）**：仓库只保留框架代码 + 7 个基础角色 + 3 个内置模板；用户自定义角色（`.agents/roles/`）、模板（`.agents/templates/plans.json`）、共享知识（`knowledge/`）、员工经验（`.agents/employees/`）、运行任务（`.agent-flow/`）以及研究专用脚本/测试均位于工作区并被 `.gitignore` 忽略。`GET /api/templates` 由 `lib/templates.mjs` 合并内置与工作区自定义模板；`bootstrapWorkspace` 只补齐缺失的基础角色，不覆盖用户角色。后续升级 console 只需更新框架文件，不会与用户新增资产冲突；研究资产单独提交到私有研究仓。
 - **内嵌 T3 面板**：若需要原生 T3 Code 侧边栏集成，可将 `public/` 视图接入 T3 前端并直接调用 `t3_thread_*` 工具，保留本仓库服务端作为独立控制台方案。
+
+## 执行边界与故障恢复
+
+| 组件 | 负责的决策 | 回归检查 |
+| --- | --- | --- |
+| [步骤契约](../engine/step.schema.json) 与 [Python 引擎](../engine/agent_flow.py) | 字段、策略枚举与默认值由契约定义。Python 校验图和路径，替换计划时比较规范化工作字段，重置变化步骤及后继。单独调整重试预算保留进度 | `tests/test_agent_flow.py` |
+| [调度器](../lib/scheduler.mjs) 与 [执行器](../lib/runner.mjs) | 调度器控制就绪集合、并发和暂停。执行器处理派发、恢复及回传。运行租约覆盖整个调度循环 | `tests/run-lease.test.mjs` |
+| [员工注册表](../lib/employee-registry.mjs) 与 [上下文构建](../lib/context-builder.mjs) | 步骤角色只影响本次派发。预览和执行共用记忆、知识和检查点选择。新计划预览缺少实际线程及已完成步骤，auto 按 fresh 估算 | `tests/role-override.test.mjs`、`tests/preflight-api.test.mjs` |
+| [产物检查](../lib/output-validator.mjs) | strict 在派发前记录声明输出的设备、文件标识、大小和时间，随派发记录持久化。未变化则拒绝 PASS。旧派发或临时报告的额外产物只能按存在性、类型、大小和时间检查。文件元数据无法证明作者 | `tests/output-policy.test.mjs` |
+| [任务查询](../lib/task-queries.mjs) | 只缓存同一状态版本的就绪结果。读到版本变化时重读一次，持续变化时提示刷新 | `tests/preflight-api.test.mjs` |
+| [日志读取](../lib/event-store.mjs) 与 [前端游标](../public/task-events.js) | 首屏反向找最近 250 条完整事件。随后传 offset 和 fileId，按 64 KiB 分块读取，替换文件或游标超出文件时重置。同文件原地改写并增长到原游标以上无法可靠识别 | `tests/incremental-events.test.mjs` |
+
+独立部署 Python CLI 时需同时复制同目录的 `step.schema.json`。Node 也从该文件读取上下文策略。没有新增 npm 或 pip 依赖。
+
+### 对照的开源项目
+
+- [LangGraph](https://github.com/langchain-ai/langgraph) 支持持久化执行和人工介入。这里把用于恢复的产物快照保存在对应的派发记录里。下一步可用故障注入测试逐个覆盖派发、回传和状态落盘之间的进程退出。
+- [CrewAI](https://github.com/crewAIInc/crewAI) 将自主协作的 Crews 和事件驱动的 Flows 分开。这里保留确定性的 DAG 调度，让员工线程负责具体步骤，产物验收交给独立模块。
+- [Microsoft Agent Framework](https://github.com/microsoft/agent-framework) 的图工作流支持检查点、流式事件和人工参与。这里把状态查询与事件消费分离，恢复依赖状态和派发记录。日志可以轮转，不能单靠日志重放外部调用。

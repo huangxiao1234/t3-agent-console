@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { activeRunOwner } from "./lib/fs-lock.mjs";
+import { createTaskQueries } from "./lib/task-queries.mjs";
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -23,15 +25,12 @@ import {
   bootstrapWorkspace,
   checkWorkspaceWritable,
   ensureRegistryInitialized,
-  listTaskIds,
   nowIso,
-  readEvents,
   readEventsIncremental,
   readJson,
   registryPathOf,
   relativeToWorkspace,
   resolveInsideWorkspace,
-  summarizeState,
   taskDirOf,
   taskStatePath,
   validateTaskId,
@@ -165,18 +164,6 @@ export function createConsoleServer(options = {}) {
     getConfig: () => configStore.load(),
     getBridge: (mode) => getBridge(mode),
   });
-  const statusCache = new Map();
-  const summaryCache = new Map();
-  const MAX_CACHE_ENTRIES = 200;
-  function cacheSet(cache, key, value) {
-    cache.delete(key);
-    cache.set(key, value);
-    while (cache.size > MAX_CACHE_ENTRIES) {
-      const oldest = cache.keys().next().value;
-      cache.delete(oldest);
-    }
-  }
-
   function workspaceRoot() {
     return configStore.load().workspaceRoot;
   }
@@ -189,88 +176,7 @@ export function createConsoleServer(options = {}) {
     return { root, taskDir: taskDirOf(root, taskId), statePath, state: readJson(statePath, "STATE.json") };
   }
 
-  async function taskDetail(taskId, options = {}) {
-    const { root, taskDir, state, statePath } = requireTask(taskId);
-    let stat = null;
-    try {
-      stat = fs.statSync(statePath);
-    } catch {
-      stat = null;
-    }
-    const cacheKey = [
-      root,
-      taskId,
-      state.state_version ?? "",
-      state.updated_at ?? "",
-      state.plan_version ?? "",
-      stat?.mtimeMs ?? "",
-      stat?.size ?? "",
-    ].join("|");
-    let status = statusCache.get(cacheKey);
-    if (!status) {
-      try {
-        status = await engine.status(root, taskDir);
-        cacheSet(statusCache, cacheKey, status);
-      } catch (error) {
-        status = {
-          ready: [],
-          warning: `状态引擎读取失败: ${error.message}`,
-        };
-      }
-    }
-    const summary = summarizeState(taskId, state);
-    let parentWait = null;
-    const parentWaitFile = path.join(taskDir, "parent-wait.json");
-    if (fs.existsSync(parentWaitFile)) {
-      try {
-        parentWait = readJson(parentWaitFile, "parent-wait.json");
-      } catch {
-        parentWait = null;
-      }
-    }
-    const includeEvents = options.includeEvents !== false;
-    return {
-      task: {
-        ...summary,
-        ready: status?.ready || [],
-        plan_employees: state.plan_employees || {},
-        last_error: state.last_error || null,
-      },
-      state,
-      stateVersion: state.state_version ?? 0,
-      fetchedAt: nowIso(),
-      ready: status?.ready || [],
-      ...(includeEvents ? { events: readEvents(root, taskId, 250) } : {}),
-      running: runner.isRunning(taskId),
-      parent_wait: parentWait,
-      pending_resume: state.approval?.pending ? null : readApprovalResume(taskDir),
-      workspaceRoot: root,
-      warning: status?.warning || null,
-    };
-  }
-
-  async function listTasks() {
-    const root = workspaceRoot();
-    const tasks = [];
-    for (const taskId of listTaskIds(root)) {
-      try {
-        const statePath = taskStatePath(root, taskId);
-        const stat = fs.statSync(statePath);
-        const cacheKey = `${root}|${taskId}|${stat.mtimeMs}|${stat.size}`;
-        let summary = summaryCache.get(cacheKey);
-        if (!summary) {
-          const state = readJson(statePath, "STATE.json");
-          summary = { ...summarizeState(taskId, state), state_version: state.state_version ?? 0 };
-          cacheSet(summaryCache, cacheKey, summary);
-        }
-        tasks.push({ ...summary, running: runner.isRunning(taskId) });
-      } catch {
-        // skip unreadable/broken task directories
-      }
-    }
-    tasks.sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
-    return tasks;
-  }
+  const { taskDetail, listTasks } = createTaskQueries({ engine, runner, requireTask, workspaceRoot });
 
   async function createTask(body) {
     const config = configStore.load();
@@ -572,6 +478,7 @@ export function createConsoleServer(options = {}) {
         res,
         200,
         previewPlanInjection({
+          mode: config.mode,
           workspaceRoot: root,
           request: String(body.request || ""),
           plan: body.plan,
@@ -685,17 +592,10 @@ export function createConsoleServer(options = {}) {
           return sendJson(
             res,
             200,
-            readEventsIncremental(root, taskId, { offset, limit }),
+            readEventsIncremental(root, taskId, { offset, limit, fileId: url.searchParams.get("fileId") }),
           );
         }
-        const events = readEvents(root, taskId, 250);
-        let fileSize = 0;
-        try {
-          fileSize = fs.statSync(path.join(taskDirOf(root, taskId), "console-events.jsonl")).size;
-        } catch {
-          fileSize = 0;
-        }
-        return sendJson(res, 200, { events, nextOffset: fileSize, reset: false });
+        return sendJson(res, 200, readEventsIncremental(root, taskId, { tail: true, limit: 250 }));
       }
       if (method === "POST" && action === "run") {
         requireTask(taskId);
@@ -710,8 +610,11 @@ export function createConsoleServer(options = {}) {
       }
       if (method === "POST" && action === "stop") {
         requireTask(taskId);
+        if (!runner.isRunning(taskId) && activeRunOwner(root, taskId)) {
+          throw new HttpError(409, "任务由其他进程运行，请在启动任务的控制台停止");
+        }
         const stopped = runner.stop(taskId);
-        return sendJson(res, 200, { ok: true, stopped, running: runner.isRunning(taskId) });
+        return sendJson(res, 200, { ok: true, stopped, running: runner.isRunning(taskId) || Boolean(activeRunOwner(root, taskId)) });
       }
       if (method === "POST" && action === "approve") {
         const body = await readBody(req);

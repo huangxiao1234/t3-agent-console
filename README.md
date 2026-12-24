@@ -92,7 +92,7 @@ Agent 会自动创建这 4 个角色和 4 步串行 DAG（剪辑 → 文案 → 
 | **启动预检** | `/api/health` 返回 `workspaceWritable` / `workspaceWriteError`；启动日志警告不可写；任务创建前检查，不可写返回 503 并给出明确错误 |
 | **只读预检与计划预览** | `GET /api/preflight` / `npm run preflight` 报告 Python/Node、工作区可写性、角色、模板、注册表、知识库与连接来源/模式；`POST /api/plan/preview` / `npm run preflight -- --plan <plan.json> --request "..."` 列出每步 Top-k 知识来源与预计注入字符；新建任务页实时展示预估 |
 | **增量事件与轮询优化** | `STATE.json` 每次保存递增 `state_version`；服务端按状态版本缓存 status/ready 与任务列表摘要；`GET /api/tasks/:id/events?offset=字节游标` 增量读取、截断自动 reset；前端按字节游标增量追加日志、终态降频到 8s、详情显示最近成功刷新时间 |
-| **headless UI smoke** | `npm run smoke:ui` 启动临时 mock 服务用本机 Chrome/Chromium 无头渲染任务列表与新建任务页（含注入预估）；无浏览器时默认跳过，`--require-browser` 强制要求 |
+| **headless UI smoke** | `npm run smoke:ui` 启动临时 mock 服务用本机 Chrome/Chromium 无头渲染任务列表、任务详情日志与新建任务页（含注入预估）；无浏览器时默认跳过，`--require-browser` 强制要求 |
 
 ## 架构
 
