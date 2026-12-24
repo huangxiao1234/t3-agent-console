@@ -270,8 +270,12 @@ export function createConsoleServer(options = {}) {
     if (body.autoRun) {
       try {
         if (config.mode === "t3") getBridge("t3");
-        runner.start(taskId);
-        autoRunStarted = true;
+        const startResult = runner.start(taskId);
+        autoRunStarted = Boolean(startResult.started);
+        if (!startResult.started && startResult.alreadyRunning) {
+          warning = "任务已在另一个控制台进程/运行租约中运行；本次未重复启动";
+          appendEvent(root, taskId, "warn", warning, { owner: startResult.owner || null });
+        }
       } catch (error) {
         warning = error.message;
         appendEvent(root, taskId, "warn", `自动启动跳过: ${error.message}`);
@@ -610,7 +614,11 @@ export function createConsoleServer(options = {}) {
         const fresh = configStore.load();
         if (fresh.mode === "t3") getBridge("t3");
         const started = runner.start(taskId);
-        return sendJson(res, 200, { ok: true, ...started, running: true });
+        return sendJson(res, 200, {
+          ok: true,
+          ...started,
+          running: runner.isRunning(taskId) || Boolean(started.alreadyRunning),
+        });
       }
       if (method === "POST" && action === "stop") {
         requireTask(taskId);
