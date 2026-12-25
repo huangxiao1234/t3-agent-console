@@ -282,6 +282,7 @@ test("config store: env fallback, config override, token never exposed, clear to
     T3_ACP_MCP_AUTHORIZATION: "Bearer env-token-123",
     AGENT_FLOW_WORKSPACE: path.join(tmp, "ws"),
     AGENT_CONSOLE_MODE: "mock",
+    AGENT_CONSOLE_T3_TRANSPORT: "mcp",
   };
   const store = createConfigStore({ dataDir: path.join(tmp, "data"), env });
   try {

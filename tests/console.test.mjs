@@ -101,7 +101,8 @@ test("mock mode: N-employee DAG task completes, persists artifacts and reuses th
     const config = await requestJson(base, "/api/config");
     assert.equal(config.mode, "mock");
     assert.equal(config.workspaceRoot, h.workspace);
-    assert.equal(config.t3.configured, false);
+    assert.equal(config.t3Transport, "cli");
+    assert.equal(config.t3.configured, true);
 
     const boot = await requestJson(base, "/api/workspace/bootstrap", { method: "POST" });
     assert.ok(boot.created.includes(".agent-flow/employees.json"));

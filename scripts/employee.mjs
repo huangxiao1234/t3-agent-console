@@ -3,7 +3,7 @@
  * Manage long-lived employee bindings in `.agent-flow/employees.json`.
  *
  *   node scripts/employee.mjs list [--workspace <dir>] [--json]
- *   node scripts/employee.mjs bind --id <employeeId> --thread <threadId> [--role <name>] [--role-file <path>] [--link <url>] [--force] [--workspace <dir>] [--json]
+ *   node scripts/employee.mjs bind --id <employeeId> --thread <threadId> [--role <name>] [--role-file <path>] [--link <url>] [--knowledge-mode auto|none|shared|scoped] [--knowledge-dirs d1,d2] [--force] [--workspace <dir>] [--json]
  *   node scripts/employee.mjs retire --id <employeeId> [--workspace <dir>] [--json]
  */
 import fs from "node:fs";
@@ -14,7 +14,7 @@ import { readJson, registryPathOf } from "../lib/workspace.mjs";
 function usage() {
   console.log(`用法:
   node scripts/employee.mjs list [--workspace <dir>] [--json]
-  node scripts/employee.mjs bind --id <employeeId> --thread <threadId> [--role <name>] [--role-file <path>] [--link <url>] [--force] [--workspace <dir>] [--json]
+  node scripts/employee.mjs bind --id <employeeId> --thread <threadId> [--role <name>] [--role-file <path>] [--link <url>] [--knowledge-mode auto|none|shared|scoped] [--knowledge-dirs d1,d2] [--force] [--workspace <dir>] [--json]
   node scripts/employee.mjs retire --id <employeeId> [--workspace <dir>] [--json]
 
 说明:
@@ -48,6 +48,13 @@ function parseArgs(argv) {
     else if (arg === "--role") opts.role = String(next() || "").trim();
     else if (arg === "--role-file") opts.roleFile = String(next() || "").trim();
     else if (arg === "--link") opts.link = String(next() || "").trim();
+    else if (arg === "--knowledge-mode") opts.knowledgeMode = String(next() || "").trim();
+    else if (arg === "--knowledge-dirs") {
+      opts.knowledgeDirs = String(next() || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
     else if (arg === "--force") opts.force = true;
     else if (arg === "--json") opts.json = true;
     else throw new Error(`未知参数: ${arg}`);
@@ -94,6 +101,8 @@ async function main() {
       roleFile: opts.roleFile,
       link: opts.link || null,
       force: opts.force,
+      knowledgeMode: opts.knowledgeMode,
+      knowledgeDirs: opts.knowledgeDirs,
     });
     if (opts.json) {
       console.log(JSON.stringify({ ok: true, workspaceRoot: opts.workspace, employee }, null, 2));

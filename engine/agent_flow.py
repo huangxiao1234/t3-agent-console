@@ -38,6 +38,7 @@ STEP_FIELDS = STEP_SCHEMA["properties"]
 PLAN_STEP_KEYS = set(STEP_FIELDS)
 CONTEXT_POLICIES = set(STEP_FIELDS["context_policy"]["enum"])
 OUTPUT_POLICIES = set(STEP_FIELDS["output_policy"]["enum"])
+KNOWLEDGE_MODES = set(STEP_FIELDS["knowledge_mode"]["enum"])
 STEP_DEFAULTS = {key: field["default"] for key, field in STEP_FIELDS.items() if "default" in field}
 
 
@@ -153,6 +154,8 @@ def _new_step_state(spec: Dict[str, Any], default_max_retries: int) -> Dict[str,
         "context_policy": spec.get("context_policy", STEP_DEFAULTS["context_policy"]),
         "role_file": spec.get("role_file", STEP_DEFAULTS["role_file"]),
         "output_policy": spec.get("output_policy", STEP_DEFAULTS["output_policy"]),
+        "knowledge_mode": spec.get("knowledge_mode", STEP_DEFAULTS["knowledge_mode"]),
+        "knowledge_dirs": list(spec.get("knowledge_dirs", STEP_DEFAULTS["knowledge_dirs"])),
         "status": "PENDING",
         "attempt": 0,
         "retry_count": 0,
@@ -246,6 +249,16 @@ def normalize_plan(plan_data: Any, default_max_retries: int) -> List[Dict[str, A
         output_policy = raw.get("output_policy", STEP_DEFAULTS["output_policy"])
         if not isinstance(output_policy, str) or output_policy not in OUTPUT_POLICIES:
             raise FlowError(f"{where}.output_policy 必须是 compat 或 strict")
+        knowledge_mode = raw.get("knowledge_mode", STEP_DEFAULTS["knowledge_mode"])
+        if not isinstance(knowledge_mode, str) or knowledge_mode not in KNOWLEDGE_MODES:
+            raise FlowError(
+                f"{where}.knowledge_mode 必须是 {', '.join(sorted(KNOWLEDGE_MODES))} 之一"
+            )
+        raw_kdirs = _string_list(raw.get("knowledge_dirs", []), f"{where}.knowledge_dirs")
+        knowledge_dirs = [
+            _validate_id(item.strip(), f"{where}.knowledge_dirs[{idx}]")
+            for idx, item in enumerate(raw_kdirs)
+        ]
 
         normalized.append(
             {
@@ -261,6 +274,8 @@ def normalize_plan(plan_data: Any, default_max_retries: int) -> List[Dict[str, A
                 "context_policy": context_policy,
                 "role_file": role_file,
                 "output_policy": output_policy,
+                "knowledge_mode": knowledge_mode,
+                "knowledge_dirs": knowledge_dirs,
             }
         )
 
@@ -280,7 +295,7 @@ def normalize_plan_employees(
         return {}
     if not isinstance(raw, dict):
         raise FlowError("计划 employees 必须是对象（employee_id -> 元数据）")
-    allowed = {"name", "role", "role_file", "description"}
+    allowed = {"name", "role", "role_file", "description", "knowledge_mode", "knowledge_dirs"}
     result: Dict[str, Dict[str, Any]] = {}
     for employee_id, meta in raw.items():
         _validate_id(employee_id, "employees.<id>")
@@ -300,11 +315,25 @@ def normalize_plan_employees(
         description = meta.get("description", "")
         if not isinstance(description, str):
             raise FlowError(f"employees.{employee_id}.description 必须是字符串")
-        result[employee_id] = {
+        emp_entry: Dict[str, Any] = {
             "name": name,
             "role_file": role_file,
             "description": description,
         }
+        if "knowledge_mode" in meta and meta["knowledge_mode"] is not None:
+            km = meta["knowledge_mode"]
+            if not isinstance(km, str) or km not in KNOWLEDGE_MODES:
+                raise FlowError(
+                    f"employees.{employee_id}.knowledge_mode 必须是 {', '.join(sorted(KNOWLEDGE_MODES))} 之一"
+                )
+            emp_entry["knowledge_mode"] = km
+        if "knowledge_dirs" in meta and meta["knowledge_dirs"] is not None:
+            kdirs = _string_list(meta["knowledge_dirs"], f"employees.{employee_id}.knowledge_dirs")
+            emp_entry["knowledge_dirs"] = [
+                _validate_id(item.strip(), f"employees.{employee_id}.knowledge_dirs[{idx}]")
+                for idx, item in enumerate(kdirs)
+            ]
+        result[employee_id] = emp_entry
     if result:
         step_employees = {step["employee"] for step in steps}
         undeclared = sorted(step_employees - set(result))

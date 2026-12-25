@@ -261,9 +261,21 @@ test("T3CliBridge workflow transport waits through waiting status and uses dispa
   assert.equal(cancelled.interrupted, true);
 });
 
-test("config store supports cli/workflow transports without requiring MCP token", () => {
+test("config store defaults to cli transport and supports workflow without requiring MCP token", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3-cli-cfg-"));
   try {
+    const defaultStore = createConfigStore({
+      dataDir: path.join(tmp, "data-default"),
+      env: {
+        AGENT_FLOW_WORKSPACE: path.join(tmp, "ws"),
+        AGENT_CONSOLE_MODE: "t3",
+      },
+    });
+    const defaultCfg = defaultStore.load();
+    assert.equal(defaultCfg.t3Transport, "cli");
+    assert.equal(defaultStore.effectiveConnection(defaultCfg).source, "cli:cli");
+    assert.equal(defaultStore.effectiveConnection(defaultCfg).configured, true);
+
     const store = createConfigStore({
       dataDir: path.join(tmp, "data"),
       env: {

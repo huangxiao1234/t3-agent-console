@@ -16,7 +16,9 @@
     "max_retries": { "type": ["integer", "null"], "minimum": 0 },
     "role_file": { "type": "string", "default": "" },
     "context_policy": { "enum": ["auto", "resume", "fresh", "checkpoint"], "default": "auto" },
-    "output_policy": { "enum": ["compat", "strict"], "default": "compat" }
+    "output_policy": { "enum": ["compat", "strict"], "default": "compat" },
+    "knowledge_mode": { "enum": ["auto", "none", "shared", "scoped"], "default": "auto" },
+    "knowledge_dirs": { "$ref": "#/$defs/strings", "default": [] }
   },
   "$defs": {
     "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$" },

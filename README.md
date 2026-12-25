@@ -12,7 +12,7 @@
 4. 对话里的 Agent 会读取本 README 和 `docs/architecture.md`，自动完成：
    - 设计/复用角色规范（工作区 `.agents/roles/`）与员工注册（`.agent-flow/employees.json`，真实 T3 Code 员工线程或本地模拟线程）；
    - 设计/复用 DAG 工作流模板（工作区 `.agents/templates/plans.json` 或内置模板），校验依赖、输入输出与验收标准；
-   - 启动控制台服务（必要时自动使用当前 T3 线程的 MCP 环境，自动使用独立工作区目录，不修改框架 tracked 文件）；
+   - 启动控制台服务（`t3` 模式默认走官方 `t3` CLI 独立员工线程，无需 MCP Token 或前台 `host-watch`；自动使用独立工作区目录，不修改框架 tracked 文件）；
    - 自动推进任务、处理重试/审批/父子线程 `parent_not_active` 自愈、记录员工经验与共享知识，并把任务链接、状态和产物路径交还给你。
 
 你不需要提前知道 API、DAG、MCP Token、`AGENT_FLOW_WORKSPACE` 等技术细节；这些都由对话中的 Agent 处理。
@@ -262,7 +262,7 @@ node scripts/employee.mjs retire --id designer
 | `AGENT_FLOW_WORKSPACE` | 当前工作目录 | 被协作的工作区；界面设置可覆盖并持久化到 `.data/config.json` |
 | `AGENT_CONSOLE_DATA` | `<console>/.data` | 控制台配置目录（`config.json`，0600） |
 | `AGENT_CONSOLE_MODE` | `t3` | `t3` 真实线程 / `mock` 本地演示（界面可切换） |
-| `AGENT_CONSOLE_T3_TRANSPORT` | `mcp` | `t3` 模式通道：`mcp`（兼容父线程）/ `cli`（官方 `t3 thread` 独立线程，无需 Token）/ `workflow`（官方 `t3 workflow`） |
+| `AGENT_CONSOLE_T3_TRANSPORT` | `cli` | `t3` 模式通道：`cli`（默认，官方 `t3 thread` 独立线程，无需 Token）/ `workflow`（官方 `t3 workflow`）/ `mcp`（兼容旧父线程） |
 | `AGENT_CONSOLE_T3_BASE_DIR` | 无 | 可选：显式指定 T3 数据目录（等价于 `T3CODE_HOME`） |
 | `AGENT_CONSOLE_T3_PROVIDER` / `AGENT_CONSOLE_T3_MODEL` | 无 | 可选：目标项目无默认模型时传给 `cli`/`workflow` 通道 |
 | `AGENT_CONSOLE_WORKFLOW_NAME` | `agent-console-step` | 可选：`workflow` 通道使用的官方工作流名称 |

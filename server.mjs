@@ -654,6 +654,8 @@ export function createConsoleServer(options = {}) {
           roleFile: body.roleFile || body.role_file || "",
           link: body.link || null,
           force: Boolean(body.force),
+          knowledgeMode: body.knowledgeMode ?? body.knowledge_mode,
+          knowledgeDirs: body.knowledgeDirs ?? body.knowledge_dirs,
         });
         return sendJson(res, 200, { ok: true, workspaceRoot: root, employee: entry });
       } catch (error) {

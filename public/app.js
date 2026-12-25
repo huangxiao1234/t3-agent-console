@@ -1930,9 +1930,9 @@ function renderSettingsPage() {
             <div class="field">
               <label>T3 传输通道</label>
               <select class="input" id="cfg-transport">
-                <option value="mcp" ${(cfg.t3Transport || "mcp") === "mcp" ? "selected" : ""}>MCP（兼容父线程上下文）</option>
-                <option value="cli" ${cfg.t3Transport === "cli" ? "selected" : ""}>官方 t3 CLI（独立线程，推荐）</option>
+                <option value="cli" ${(cfg.t3Transport || "cli") === "cli" ? "selected" : ""}>官方 t3 CLI（独立线程，默认推荐）</option>
                 <option value="workflow" ${cfg.t3Transport === "workflow" ? "selected" : ""}>官方 t3 Workflow（agent-console-step）</option>
+                <option value="mcp" ${cfg.t3Transport === "mcp" ? "selected" : ""}>MCP（兼容旧父线程上下文）</option>
               </select>
               <div class="hint">CLI/Workflow 不依赖父线程 MCP Token；Workflow 需先安装工作流并在 T3 服务中启用 Workflows。</div>
             </div>
@@ -2037,7 +2037,7 @@ function bindSettingsEvents() {
 async function saveSettings(button) {
   const workspaceRoot = $("#cfg-workspace")?.value.trim();
   const mode = $("input[name='cfg-mode']:checked")?.value || "t3";
-  const t3Transport = $("#cfg-transport")?.value || "mcp";
+  const t3Transport = $("#cfg-transport")?.value || "cli";
   const t3BaseDir = $("#cfg-basedir")?.value.trim();
   const t3Provider = $("#cfg-provider")?.value.trim();
   const t3Model = $("#cfg-model")?.value.trim();
