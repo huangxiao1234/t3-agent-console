@@ -4,6 +4,10 @@
 
 > 不另起聊天客户端 · 不 fork T3 Code · 零外部依赖 · 零数据库 · 零遥测 · [产品首页 ↗](https://wonghiu45.github.io/t3-agent-console/)
 
+<p align="center">
+  <img src="./site/demo.gif" alt="t3-agent-console 核心流程演示：老板派活 → 绕过老板直聊插话 → run_id 隔离 → 自动接力 → 终态回调" width="880" />
+</p>
+
 ---
 
 ### 为什么用它？
