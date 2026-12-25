@@ -2,7 +2,7 @@
 
 **一句话拉起一支能长期干活的 AI 团队——寄生在 T3 Code 原生独立线程里，随时直聊、零 Token 推进 DAG、知识边界由你说了算。**
 
-> 不另起聊天客户端 · 不 fork T3 Code · 零外部依赖 · 零数据库 · 零遥测
+> 不另起聊天客户端 · 不 fork T3 Code · 零外部依赖 · 零数据库 · 零遥测 · [产品首页 ↗](https://huangxiao1234.github.io/t3-agent-console/)
 
 ---
 
