@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
 import { createEngine } from "../lib/engine.mjs";
 import { createEmployeeRegistry } from "../lib/employee-registry.mjs";
 import { createTaskRunner } from "../lib/runner.mjs";
@@ -10,6 +13,9 @@ import { T3CliBridge } from "../lib/t3-cli-bridge.mjs";
 import { T3Bridge } from "../lib/t3-bridge.mjs";
 import { readJson, taskDirOf, taskStatePath } from "../lib/workspace.mjs";
 import { removeDir } from "./helpers.mjs";
+
+const execFileAsync = promisify(execFile);
+const ROOT = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 
 test("pure-Node engine supports full DAG lifecycle, plan replace, approval and environmentId", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "dag-node-"));
@@ -158,6 +164,17 @@ test("employee auto-rotates after rotateAfterRuns, archives old thread and logs 
     assert.ok(entries[0].prompt_chars > 0);
     assert.equal(entries[1].compact, true);
     assert.equal(entries[2].rotated, true);
+
+    const { stdout: statsOut } = await execFileAsync(
+      process.execPath,
+      [path.join(ROOT, "scripts", "employee.mjs"), "stats", "--workspace", root, "--id", "worker", "--json"],
+      { encoding: "utf8" },
+    );
+    const stats = JSON.parse(statsOut).stats[0];
+    assert.equal(stats.steps, 3);
+    assert.equal(stats.compact_count, 1);
+    assert.equal(stats.rotated_count, 1);
+    assert.ok(stats.avg_prompt_chars > 0);
   } finally {
     await removeDir(root);
   }

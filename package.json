@@ -14,10 +14,9 @@
     "test:cli": "node --test tests/cli.test.mjs",
     "test:e2e": "node --test tests/e2e-readme-mock.test.mjs",
     "test:node": "node --test --test-concurrency=2 tests/*.test.mjs",
-    "test:python": "node scripts/test-python.mjs",
     "smoke:t3": "node scripts/t3-smoke.mjs",
     "smoke:cli": "node scripts/t3-cli-smoke.mjs",
-    "test": "npm run test:node && npm run test:python",
+    "test": "npm run test:node",
     "verify": "npm run check && npm test",
     "preflight": "node scripts/preflight.mjs",
     "smoke:ui": "node scripts/ui-smoke.mjs"

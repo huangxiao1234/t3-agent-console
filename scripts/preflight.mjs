@@ -16,7 +16,7 @@ function usage() {
   node scripts/preflight.mjs --plan <plan.json> [--request "<需求描述>"] [--workspace <dir>] [--json]
 
 说明:
-  - 只读检查：Python/Node、工作区可写性、角色、模板、注册表、知识库、连接模式与来源；
+  - 只读检查：Node/进程内引擎、工作区可写性、角色、模板、注册表、知识库、连接模式与来源；
   - --plan 时额外输出每个步骤预计注入的知识来源、经验字符数与预计 prompt 字符数；
   - 不创建任务、不修改文件；--json 输出机器可读 JSON；检查失败退出码 1。`);
 }
@@ -68,7 +68,7 @@ function main() {
     const lines = [
       `preflight: ${report.ok ? "OK" : "FAILED"}`,
       `workspace: ${report.workspace.root} (writable=${report.workspace.writable}${report.workspace.error ? `, error=${report.workspace.error}` : ""})`,
-      `node: ${report.node}; python: ${report.python.command} ${report.python.version || "(unavailable)"}`,
+      `node: ${report.node}; engine: ${report.engine?.mode || "node-in-process"}`,
       `mode: ${report.mode}; connection: ${report.connection.configured ? report.connection.source : "not configured"} (${report.connection.endpoint})`,
       `roles: ${report.roles.count} (builtin ${report.roles.builtin.length}, custom ${report.roles.custom.length}; missing builtin: ${report.roles.missing_builtin.join(",") || "none"})`,
       `templates: ${report.templates.merged.join(", ")}`,

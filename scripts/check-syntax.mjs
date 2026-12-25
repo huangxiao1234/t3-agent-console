@@ -3,10 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { resolvePython } from "../lib/python.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const python = resolvePython();
 const SKIP_DIRS = new Set([".git", "node_modules", ".data", ".agent-flow", ".agents", "knowledge", "__pycache__"]);
 const files = [];
 function walk(dir) {
@@ -19,7 +17,7 @@ function walk(dir) {
 }
 walk(ROOT);
 const jsFiles = files.filter((f) => /\.(js|mjs)$/.test(f));
-const pyFiles = files.filter((f) => f.endsWith(".py"));
+const htmlFiles = files.filter((f) => f.endsWith(".html") && f.includes(`${path.sep}site${path.sep}`));
 let failed = 0;
 for (const file of jsFiles) {
   try {
@@ -29,20 +27,21 @@ for (const file of jsFiles) {
     console.error(`JS syntax FAILED: ${path.relative(ROOT, file)}\n${error.stderr?.toString() || error.message}`);
   }
 }
-for (const file of pyFiles) {
-  try {
-    execFileSync(
-      python,
-      ["-c", "import sys; compile(open(sys.argv[1], encoding='utf-8').read(), sys.argv[1], 'exec')", file],
-      { stdio: "pipe" },
-    );
-  } catch (error) {
-    failed += 1;
-    console.error(`Python compile FAILED: ${path.relative(ROOT, file)}\n${error.stderr?.toString() || error.message}`);
+let inlineChecked = 0;
+for (const file of htmlFiles) {
+  const html = fs.readFileSync(file, "utf8");
+  for (const match of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) {
+    inlineChecked += 1;
+    try {
+      new Function(match[1]);
+    } catch (error) {
+      failed += 1;
+      console.error(`HTML inline JS FAILED: ${path.relative(ROOT, file)}\n${error.message}`);
+    }
   }
 }
 if (failed) {
-  console.error(`check-syntax: ${failed} file(s) failed (${jsFiles.length} JS/MJS, ${pyFiles.length} Python)`);
+  console.error(`check-syntax: ${failed} file(s) failed (${jsFiles.length} JS/MJS, ${inlineChecked} HTML inline)`);
   process.exit(1);
 }
-console.log(`check-syntax: OK (${jsFiles.length} JS/MJS, ${pyFiles.length} Python)`);
+console.log(`check-syntax: OK (${jsFiles.length} JS/MJS, ${inlineChecked} HTML inline)`);

@@ -25,11 +25,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - name: Syntax / compile check (auto-discovery)
+      - name: Syntax check (auto-discovery + site inline JS)
         run: npm run check
       - name: Docs / asset / decoupling contract
         run: npm run test:docs
@@ -41,19 +37,17 @@ jobs:
         run: npm run smoke:ui -- --require-browser
 
   test:
-    name: Tests (${{ matrix.os }} / Node ${{ matrix.node }} / Python ${{ matrix.python }})
+    name: Tests (${{ matrix.os }} / Node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04]
+        node: ["18", "20", "24"]
         include:
           - os: windows-latest
             node: "24"
-            python: "3.11"
-        node: ["18", "20", "24"]
-        python: ["3.9", "3.11"]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -61,9 +55,5 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
       - name: Run full test suite (unit + API + CLI + docs + mock E2E)
         run: npm test

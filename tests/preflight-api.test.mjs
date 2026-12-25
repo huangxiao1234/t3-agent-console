@@ -42,7 +42,8 @@ test("preflight report and plan preview are read-only and report knowledge/role 
     const report = buildPreflightReport({ workspaceRoot: tmp, config: { mode: "mock" }, env: process.env });
     assert.equal(report.ok, true);
     assert.equal(report.workspace.writable, true);
-    assert.ok(report.python.ok);
+    assert.ok(report.engine?.ok);
+    assert.equal(report.engine.mode, "node-in-process");
     assert.ok(report.roles.builtin.includes("analyst.md"));
     assert.ok(report.roles.custom.includes("custom-role.md"));
     assert.deepEqual(report.templates.custom, ["custom-tpl"]);

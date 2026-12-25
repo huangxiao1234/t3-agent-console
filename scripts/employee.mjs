@@ -5,6 +5,7 @@
  *   node scripts/employee.mjs list [--workspace <dir>] [--json]
  *   node scripts/employee.mjs bind --id <employeeId> --thread <threadId> [--role <name>] [--role-file <path>] [--link <url>] [--knowledge-mode auto|none|shared|scoped] [--knowledge-dirs d1,d2] [--force] [--workspace <dir>] [--json]
  *   node scripts/employee.mjs retire --id <employeeId> [--workspace <dir>] [--json]
+  node scripts/employee.mjs stats [--id <employeeId>] [--workspace <dir>] [--json]
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -17,6 +18,7 @@ function usage() {
   node scripts/employee.mjs bind --id <employeeId> --thread <threadId> [--environment <envId>] [--role <name>] [--role-file <path>] [--link <url>] [--knowledge-mode auto|none|shared|scoped] [--knowledge-dirs d1,d2] [--force] [--workspace <dir>] [--json]
   node scripts/employee.mjs rotate --id <employeeId> [--reason <text>] [--workspace <dir>] [--json]
   node scripts/employee.mjs retire --id <employeeId> [--workspace <dir>] [--json]
+  node scripts/employee.mjs stats [--id <employeeId>] [--workspace <dir>] [--json]
 
 说明:
   - 使用跨进程注册表锁安全修改 .agent-flow/employees.json；
@@ -123,6 +125,44 @@ async function main() {
       console.log(JSON.stringify({ ok: true, workspaceRoot: opts.workspace, employee }, null, 2));
     } else {
       console.log(`已轮转员工 ${employee.employee_id}（归档旧线程: ${employee.archived_thread_id || "none"}，下次派发将创建新线程）`);
+    }
+    return 0;
+  }
+  if (opts.command === "stats") {
+    const empRoot = path.join(opts.workspace, ".agents", "employees");
+    const ids = opts.id
+      ? [opts.id]
+      : fs.existsSync(empRoot)
+        ? fs.readdirSync(empRoot, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith(".")).map((e) => e.name).sort()
+        : [];
+    const stats = [];
+    for (const id of ids) {
+      const logFile = path.join(empRoot, id, "log.jsonl");
+      if (!fs.existsSync(logFile)) continue;
+      const rows = fs.readFileSync(logFile, "utf8").split(/\r?\n/).filter(Boolean).map((l) => {
+        try { return JSON.parse(l); } catch { return null; }
+      }).filter(Boolean);
+      const promptRows = rows.filter((r) => Number.isFinite(Number(r.prompt_chars)));
+      const elapsedRows = rows.filter((r) => Number.isFinite(Number(r.elapsed_ms)));
+      const totalPromptChars = promptRows.reduce((s, r) => s + Number(r.prompt_chars), 0);
+      stats.push({
+        employee_id: id,
+        steps: rows.length,
+        total_prompt_chars: totalPromptChars,
+        avg_prompt_chars: promptRows.length ? Math.round(totalPromptChars / promptRows.length) : 0,
+        avg_elapsed_ms: elapsedRows.length ? Math.round(elapsedRows.reduce((s, r) => s + Number(r.elapsed_ms), 0) / elapsedRows.length) : 0,
+        compact_count: rows.filter((r) => r.compact).length,
+        rotated_count: rows.filter((r) => r.rotated).length,
+      });
+    }
+    if (opts.json) {
+      console.log(JSON.stringify({ workspaceRoot: opts.workspace, stats }, null, 2));
+    } else if (!stats.length) {
+      console.log("暂无员工成本账本记录（log.jsonl）");
+    } else {
+      for (const s of stats) {
+        console.log(`${s.employee_id}\tsteps=${s.steps}\tavg_prompt=${s.avg_prompt_chars}\ttotal_prompt=${s.total_prompt_chars}\tcompact=${s.compact_count}\trotated=${s.rotated_count}\tavg_ms=${s.avg_elapsed_ms}`);
+      }
     }
     return 0;
   }
