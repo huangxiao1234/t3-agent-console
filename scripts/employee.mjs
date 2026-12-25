@@ -14,7 +14,8 @@ import { readJson, registryPathOf } from "../lib/workspace.mjs";
 function usage() {
   console.log(`用法:
   node scripts/employee.mjs list [--workspace <dir>] [--json]
-  node scripts/employee.mjs bind --id <employeeId> --thread <threadId> [--role <name>] [--role-file <path>] [--link <url>] [--knowledge-mode auto|none|shared|scoped] [--knowledge-dirs d1,d2] [--force] [--workspace <dir>] [--json]
+  node scripts/employee.mjs bind --id <employeeId> --thread <threadId> [--environment <envId>] [--role <name>] [--role-file <path>] [--link <url>] [--knowledge-mode auto|none|shared|scoped] [--knowledge-dirs d1,d2] [--force] [--workspace <dir>] [--json]
+  node scripts/employee.mjs rotate --id <employeeId> [--reason <text>] [--workspace <dir>] [--json]
   node scripts/employee.mjs retire --id <employeeId> [--workspace <dir>] [--json]
 
 说明:
@@ -34,6 +35,8 @@ function parseArgs(argv) {
     role: "",
     roleFile: "",
     link: "",
+    environmentId: undefined,
+    reason: "manual",
     force: false,
     json: false,
     help: false,
@@ -48,6 +51,8 @@ function parseArgs(argv) {
     else if (arg === "--role") opts.role = String(next() || "").trim();
     else if (arg === "--role-file") opts.roleFile = String(next() || "").trim();
     else if (arg === "--link") opts.link = String(next() || "").trim();
+    else if (arg === "--environment") opts.environmentId = String(next() || "").trim();
+    else if (arg === "--reason") opts.reason = String(next() || "").trim();
     else if (arg === "--knowledge-mode") opts.knowledgeMode = String(next() || "").trim();
     else if (arg === "--knowledge-dirs") {
       opts.knowledgeDirs = String(next() || "")
@@ -103,11 +108,21 @@ async function main() {
       force: opts.force,
       knowledgeMode: opts.knowledgeMode,
       knowledgeDirs: opts.knowledgeDirs,
+      environmentId: opts.environmentId,
     });
     if (opts.json) {
       console.log(JSON.stringify({ ok: true, workspaceRoot: opts.workspace, employee }, null, 2));
     } else {
       console.log(`已绑定员工 ${employee.employee_id} -> ${employee.threadId}（${employee.role_file}）`);
+    }
+    return 0;
+  }
+  if (opts.command === "rotate") {
+    const employee = await registry.rotateEmployee(opts.workspace, opts.id, { reason: opts.reason });
+    if (opts.json) {
+      console.log(JSON.stringify({ ok: true, workspaceRoot: opts.workspace, employee }, null, 2));
+    } else {
+      console.log(`已轮转员工 ${employee.employee_id}（归档旧线程: ${employee.archived_thread_id || "none"}，下次派发将创建新线程）`);
     }
     return 0;
   }

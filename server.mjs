@@ -656,10 +656,23 @@ export function createConsoleServer(options = {}) {
           force: Boolean(body.force),
           knowledgeMode: body.knowledgeMode ?? body.knowledge_mode,
           knowledgeDirs: body.knowledgeDirs ?? body.knowledge_dirs,
+          environmentId: body.environmentId ?? body.environment_id,
         });
         return sendJson(res, 200, { ok: true, workspaceRoot: root, employee: entry });
       } catch (error) {
         const status = /已绑定活跃线程/.test(error.message) ? 409 : 400;
+        throw new HttpError(status, error.message);
+      }
+    }
+    if (method === "POST" && pathname === "/api/employees/rotate") {
+      const body = await readBody(req);
+      try {
+        const entry = await employeeRegistry.rotateEmployee(root, body.employeeId || body.employee_id, {
+          reason: body.reason || "manual",
+        });
+        return sendJson(res, 200, { ok: true, workspaceRoot: root, employee: entry });
+      } catch (error) {
+        const status = /不存在/.test(error.message) ? 404 : 400;
         throw new HttpError(status, error.message);
       }
     }

@@ -295,7 +295,7 @@ def normalize_plan_employees(
         return {}
     if not isinstance(raw, dict):
         raise FlowError("计划 employees 必须是对象（employee_id -> 元数据）")
-    allowed = {"name", "role", "role_file", "description", "knowledge_mode", "knowledge_dirs"}
+    allowed = {"name", "role", "role_file", "description", "knowledge_mode", "knowledge_dirs", "environmentId"}
     result: Dict[str, Dict[str, Any]] = {}
     for employee_id, meta in raw.items():
         _validate_id(employee_id, "employees.<id>")
@@ -333,6 +333,11 @@ def normalize_plan_employees(
                 _validate_id(item.strip(), f"employees.{employee_id}.knowledge_dirs[{idx}]")
                 for idx, item in enumerate(kdirs)
             ]
+        if "environmentId" in meta and meta["environmentId"] is not None:
+            env_id = meta["environmentId"]
+            if not isinstance(env_id, str):
+                raise FlowError(f"employees.{employee_id}.environmentId 必须是字符串")
+            emp_entry["environmentId"] = env_id.strip()
         result[employee_id] = emp_entry
     if result:
         step_employees = {step["employee"] for step in steps}
