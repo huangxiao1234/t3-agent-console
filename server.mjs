@@ -9,8 +9,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createConfigStore } from "./lib/config.mjs";
 import { createEngine, EngineError } from "./lib/engine.mjs";
 import { T3Bridge } from "./lib/t3-bridge.mjs";
+import { T3CliBridge } from "./lib/t3-cli-bridge.mjs";
 import { MockBridge } from "./lib/mock-bridge.mjs";
 import { createTaskRunner } from "./lib/runner.mjs";
+import { createEmployeeRegistry } from "./lib/employee-registry.mjs";
 import {
   checkResumeOwnership,
   clearApprovalResume,
@@ -121,18 +123,32 @@ export function createConsoleServer(options = {}) {
     options.configStore ||
     createConfigStore({ dataDir: options.dataDir, env: options.env || process.env });
   const engine = options.engine || createEngine();
+  const employeeRegistry = createEmployeeRegistry();
   const mockBridge =
     options.mockBridge || new MockBridge({ delayMs: options.mockDelayMs ?? 300 });
   const t3BridgeFactory =
     options.t3BridgeFactory ||
-    (({ endpoint, authorization, config }) =>
-      new T3Bridge({
-        endpoint,
-        authorization,
-        fetchImpl: options.fetchImpl,
-        projectId: config.projectId,
-        environmentId: config.environmentId,
-      }));
+    (({ transport, endpoint, authorization, config }) =>
+      transport === "cli" || transport === "workflow"
+        ? new T3CliBridge({
+            transport,
+            projectId: config.projectId,
+            workspaceRoot: config.workspaceRoot,
+            environmentId: config.environmentId,
+            baseDir: config.t3BaseDir,
+            provider: config.t3Provider,
+            model: config.t3Model,
+            workflowName: config.workflowName,
+            waitTimeoutMs: config.waitTimeoutMs,
+            env: options.env || process.env,
+          })
+        : new T3Bridge({
+            endpoint,
+            authorization,
+            fetchImpl: options.fetchImpl,
+            projectId: config.projectId,
+            environmentId: config.environmentId,
+          }));
   let cachedT3Bridge = null;
   let cachedT3Key = "";
 
@@ -145,13 +161,31 @@ export function createConsoleServer(options = {}) {
     if (mode === "mock") return mockBridge;
     const config = configStore.load();
     const conn = configStore.effectiveConnection(config);
-    if (!conn.configured) {
+    if (conn.transport === "mcp" && !conn.configured) {
       throw new HttpError(
         400,
         "T3 Code MCP 未配置：请从具备 T3 Code 环境变量的终端启动控制台，或在“连接设置”中填写 MCP Token",
       );
     }
-    const key = [conn.endpoint, conn.authorization, config.projectId, config.environmentId].join("|");
+    if ((conn.transport === "cli" || conn.transport === "workflow") && !conn.configured) {
+      throw new HttpError(
+        400,
+        "官方 T3 CLI 通道需要配置 projectId 或有效的工作区目录",
+      );
+    }
+    const key = [
+      conn.transport,
+      conn.endpoint,
+      conn.authorization,
+      config.projectId,
+      config.workspaceRoot,
+      config.environmentId,
+      config.t3BaseDir,
+      config.t3Provider,
+      config.t3Model,
+      config.workflowName,
+      config.waitTimeoutMs,
+    ].join("|");
     if (!cachedT3Bridge || cachedT3Key !== key) {
       cachedT3Bridge = t3BridgeFactory({ ...conn, config });
       cachedT3Key = key;
@@ -159,10 +193,76 @@ export function createConsoleServer(options = {}) {
     return cachedT3Bridge;
   }
 
+  async function notifyBossOnTaskEvent({ event, taskId, workspaceRoot, taskDir, state, bridge }) {
+    const config = configStore.load();
+    const bossThreadId = String(config.bossThreadId || "").trim();
+    if (!bossThreadId || typeof bridge?.notifyThread !== "function") return;
+    const markerKey = [
+      event,
+      state?.state_version ?? "",
+      state?.approval?.requested_at || "",
+      state?.last_error || "",
+    ].join("|");
+    const markerPath = path.join(taskDir, "boss-notified.json");
+    if (fs.existsSync(markerPath)) {
+      try {
+        const prev = readJson(markerPath, "boss-notified.json");
+        if (prev?.key === markerKey && prev?.boss_thread_id === bossThreadId) return;
+      } catch {
+        // ignore corrupt marker and re-send
+      }
+    }
+    const steps = Array.isArray(state?.steps) ? state.steps : [];
+    const passed = steps.filter((s) => s.status === "PASS").length;
+    const artifacts = [];
+    for (const s of steps) {
+      for (const a of Array.isArray(s.artifacts) ? s.artifacts : []) {
+        if (a && a !== "NONE" && !artifacts.includes(a)) artifacts.push(a);
+      }
+    }
+    const title =
+      event === "DONE"
+        ? "任务已完成"
+        : event === "WAITING_APPROVAL"
+          ? "任务等待人工审批"
+          : "任务已阻塞";
+    const lines = [
+      `[Agent Console 通知] ${title}`,
+      `- task_id: ${taskId}`,
+      `- status: ${event}（PASS ${passed}/${steps.length}）`,
+    ];
+    if (state?.request) lines.push(`- 需求: ${String(state.request).slice(0, 160)}`);
+    if (event === "WAITING_APPROVAL" && state?.approval?.reason) {
+      lines.push(`- 审批原因: ${String(state.approval.reason).slice(0, 240)}`);
+    }
+    if (event === "BLOCKED" && state?.last_error) {
+      lines.push(`- 原因: ${String(state.last_error).slice(0, 240)}`);
+    }
+    if (artifacts.length) lines.push(`- 产物: ${artifacts.slice(0, 8).join("；")}`);
+    const sent = await bridge.notifyThread({
+      threadId: bossThreadId,
+      message: lines.join("\n"),
+    });
+    writeJsonAtomic(markerPath, {
+      key: markerKey,
+      event,
+      task_id: taskId,
+      boss_thread_id: bossThreadId,
+      run_id: sent?.runId || null,
+      sent_at: nowIso(),
+    });
+    appendEvent(workspaceRoot, taskId, "info", `已通知老板线程 ${bossThreadId}（${event}）`, {
+      bossThreadId,
+      event,
+      runId: sent?.runId || null,
+    });
+  }
+
   const runner = createTaskRunner({
     engine,
     getConfig: () => configStore.load(),
     getBridge: (mode) => getBridge(mode),
+    onTaskNotify: notifyBossOnTaskEvent,
   });
   function workspaceRoot() {
     return configStore.load().workspaceRoot;
@@ -446,8 +546,11 @@ export function createConsoleServer(options = {}) {
     if (method === "POST" && pathname === "/api/t3/test") {
       const fresh = configStore.load();
       const conn = configStore.effectiveConnection(fresh);
-      if (!conn.configured) {
+      if (conn.transport === "mcp" && !conn.configured) {
         throw new HttpError(400, "未配置 T3 Code MCP Token；请填写 Token 或从 T3 Code 环境启动控制台");
+      }
+      if ((conn.transport === "cli" || conn.transport === "workflow") && !conn.configured) {
+        throw new HttpError(400, "官方 T3 CLI 通道需要配置 projectId 或有效的工作区目录");
       }
       try {
         const bridge = t3BridgeFactory({ ...conn, config: fresh });
@@ -541,6 +644,32 @@ export function createConsoleServer(options = {}) {
         employees,
         validation: { valid: Boolean(validation.valid), errors: validation.errors || [] },
       });
+    }
+    if (method === "POST" && pathname === "/api/employees/bind") {
+      const body = await readBody(req);
+      try {
+        const entry = await employeeRegistry.bindEmployeeThread(root, body.employeeId || body.employee_id, {
+          threadId: body.threadId || body.thread_id,
+          role: body.role || "",
+          roleFile: body.roleFile || body.role_file || "",
+          link: body.link || null,
+          force: Boolean(body.force),
+        });
+        return sendJson(res, 200, { ok: true, workspaceRoot: root, employee: entry });
+      } catch (error) {
+        const status = /已绑定活跃线程/.test(error.message) ? 409 : 400;
+        throw new HttpError(status, error.message);
+      }
+    }
+    if (method === "POST" && pathname === "/api/employees/retire") {
+      const body = await readBody(req);
+      try {
+        const entry = await employeeRegistry.retireEmployee(root, body.employeeId || body.employee_id);
+        return sendJson(res, 200, { ok: true, workspaceRoot: root, employee: entry });
+      } catch (error) {
+        const status = /不存在/.test(error.message) ? 404 : 400;
+        throw new HttpError(status, error.message);
+      }
     }
     if (method === "POST" && pathname === "/api/workspace/bootstrap") {
       const body = await readBody(req);
@@ -740,10 +869,10 @@ if (isMain) {
       }
       console.log(`  ➜ 执行模式:   ${config.mode === "mock" ? "本地演示模拟 (mock)" : "T3 Code 真实线程 (t3)"}`);
       console.log(
-        `  ➜ T3 MCP:     ${config.t3.configured ? `已配置（${config.t3.tokenSource}）` : "未配置（可在界面设置或从 T3 Code 环境启动）"}`,
+        `  ➜ T3 连接:    ${config.t3.configured ? `已配置（${config.t3.tokenSource}）` : "未配置（可在界面设置、切换 CLI 通道或从 T3 Code 环境启动）"}`,
       );
       if (config.mode === "t3" && !config.t3.configured) {
-        console.log("     提示：未检测到 T3 Code MCP Token，可在控制台设置中切换演示模式或填写 Token。\n");
+        console.log("     提示：未检测到 T3 Code MCP Token，可在控制台设置中切换演示模式、官方 CLI 通道或填写 Token。\n");
       } else {
         console.log("");
       }

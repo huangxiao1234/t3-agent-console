@@ -1,0 +1,122 @@
+#!/usr/bin/env node
+/**
+ * Manage long-lived employee bindings in `.agent-flow/employees.json`.
+ *
+ *   node scripts/employee.mjs list [--workspace <dir>] [--json]
+ *   node scripts/employee.mjs bind --id <employeeId> --thread <threadId> [--role <name>] [--role-file <path>] [--link <url>] [--force] [--workspace <dir>] [--json]
+ *   node scripts/employee.mjs retire --id <employeeId> [--workspace <dir>] [--json]
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { createEmployeeRegistry } from "../lib/employee-registry.mjs";
+import { readJson, registryPathOf } from "../lib/workspace.mjs";
+
+function usage() {
+  console.log(`用法:
+  node scripts/employee.mjs list [--workspace <dir>] [--json]
+  node scripts/employee.mjs bind --id <employeeId> --thread <threadId> [--role <name>] [--role-file <path>] [--link <url>] [--force] [--workspace <dir>] [--json]
+  node scripts/employee.mjs retire --id <employeeId> [--workspace <dir>] [--json]
+
+说明:
+  - 使用跨进程注册表锁安全修改 .agent-flow/employees.json；
+  - 绑定已有活跃员工线程时默认拒绝覆盖，需显式添加 --force；
+  - retire 将状态置为 retired，保留历史 threadId 便于审计。`);
+}
+
+function parseArgs(argv) {
+  const command = argv[0] && !argv[0].startsWith("-") ? argv[0] : "";
+  const start = command ? 1 : 0;
+  const opts = {
+    command,
+    workspace: process.env.AGENT_FLOW_WORKSPACE || process.env.AGENT_CONSOLE_WORKSPACE || process.cwd(),
+    id: "",
+    thread: "",
+    role: "",
+    roleFile: "",
+    link: "",
+    force: false,
+    json: false,
+    help: false,
+  };
+  for (let i = start; i < argv.length; i += 1) {
+    const arg = argv[i];
+    const next = () => argv[++i];
+    if (arg === "--help" || arg === "-h") opts.help = true;
+    else if (arg === "--workspace") opts.workspace = path.resolve(String(next() || ""));
+    else if (arg === "--id") opts.id = String(next() || "").trim();
+    else if (arg === "--thread") opts.thread = String(next() || "").trim();
+    else if (arg === "--role") opts.role = String(next() || "").trim();
+    else if (arg === "--role-file") opts.roleFile = String(next() || "").trim();
+    else if (arg === "--link") opts.link = String(next() || "").trim();
+    else if (arg === "--force") opts.force = true;
+    else if (arg === "--json") opts.json = true;
+    else throw new Error(`未知参数: ${arg}`);
+  }
+  opts.workspace = path.resolve(opts.workspace);
+  return opts;
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  if (opts.help || !opts.command) {
+    usage();
+    return opts.help ? 0 : 1;
+  }
+  const registry = createEmployeeRegistry();
+  if (opts.command === "list") {
+    const regPath = registryPathOf(opts.workspace);
+    const data = fs.existsSync(regPath) ? readJson(regPath, "员工线程注册表") : { employees: {} };
+    const employees = Object.entries(data.employees || {}).map(([id, raw]) => ({
+      employee_id: id,
+      role: raw?.role || id,
+      role_file: raw?.role_file || "",
+      status: raw?.status || "uninitialized",
+      threadId: raw?.threadId || raw?.thread_id || null,
+      link: raw?.link || null,
+      last_task_id: raw?.last_task_id || null,
+      last_used_at: raw?.last_used_at || null,
+    }));
+    if (opts.json) {
+      console.log(JSON.stringify({ workspaceRoot: opts.workspace, employees }, null, 2));
+    } else if (!employees.length) {
+      console.log(`工作区 ${opts.workspace} 暂无员工记录`);
+    } else {
+      for (const e of employees) {
+        console.log(`${e.employee_id}\t${e.status}\t${e.threadId || "-"}\t${e.role}\t${e.role_file}`);
+      }
+    }
+    return 0;
+  }
+  if (opts.command === "bind") {
+    const employee = await registry.bindEmployeeThread(opts.workspace, opts.id, {
+      threadId: opts.thread,
+      role: opts.role,
+      roleFile: opts.roleFile,
+      link: opts.link || null,
+      force: opts.force,
+    });
+    if (opts.json) {
+      console.log(JSON.stringify({ ok: true, workspaceRoot: opts.workspace, employee }, null, 2));
+    } else {
+      console.log(`已绑定员工 ${employee.employee_id} -> ${employee.threadId}（${employee.role_file}）`);
+    }
+    return 0;
+  }
+  if (opts.command === "retire") {
+    const employee = await registry.retireEmployee(opts.workspace, opts.id);
+    if (opts.json) {
+      console.log(JSON.stringify({ ok: true, workspaceRoot: opts.workspace, employee }, null, 2));
+    } else {
+      console.log(`已将员工 ${employee.employee_id} 置为 retired`);
+    }
+    return 0;
+  }
+  throw new Error(`未知子命令: ${opts.command}`);
+}
+
+main()
+  .then((code) => { process.exitCode = code; })
+  .catch((error) => {
+    console.error(`ERROR: ${error.message}`);
+    process.exitCode = 1;
+  });

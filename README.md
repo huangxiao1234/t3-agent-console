@@ -220,6 +220,39 @@ AGENT_CONSOLE_MODE=mock AGENT_FLOW_WORKSPACE=/tmp/agent-console-demo node server
 
 打开 <http://127.0.0.1:4173>，在「新建任务」使用任意模板即可体验完整流程：模拟员工会在几百毫秒内返回 `PASS`、写入占位交接文件并复用模拟线程。界面顶部会明确标注「演示模式 · 本地模拟」，不会调用真实 T3 Code。
 
+### 方式 C：官方 `t3` CLI / Workflow 通道（独立员工线程，无需父线程保活）
+
+当本机已安装官方 `t3` 命令时，可以不依赖父线程 MCP Token 或前台 `host-watch`：
+
+```bash
+# 官方 CLI 通道：创建/复用独立顶层员工线程，按 run_id 精准读取回传，可选完成后通知老板线程
+AGENT_CONSOLE_MODE=t3 \
+AGENT_CONSOLE_T3_TRANSPORT=cli \
+AGENT_CONSOLE_BOSS_THREAD_ID=<老板线程ID> \
+AGENT_FLOW_WORKSPACE=/path/to/your/project \
+node server.mjs
+
+# 可选 Workflow 通道：先安装工作流并在目标 T3 服务中启用 Workflows
+node scripts/install-workflow.mjs
+AGENT_CONSOLE_MODE=t3 AGENT_CONSOLE_T3_TRANSPORT=workflow node server.mjs
+```
+
+配套命令行入口：
+
+```bash
+# 老板线程非阻塞派活（提交后立刻返回 taskId）
+node scripts/dispatch.mjs submit --plan plan.json --request "任务需求" --json
+node scripts/dispatch.mjs status --task <taskId> --json
+node scripts/dispatch.mjs approve --task <taskId> --decision approved --note "继续"
+
+# 将已有 T3 线程绑定/管理为长期员工
+node scripts/employee.mjs list --workspace /path/to/your/project --json
+node scripts/employee.mjs bind --id designer --thread <threadId> --role "设计师" --role-file .agents/roles/designer.md
+node scripts/employee.mjs retire --id designer
+```
+
+> 说明：官方 `t3 thread send` 忙碌时原生排队、不支持 `interrupt` 与 `freshContext`，因此 `cli`/`workflow` 通道会保留员工原会话历史并按 `run_id` / `workflow_run_id` 严格隔离回传（避免用户直接进员工线程沟通时串单）。
+
 ### 环境变量
 
 | 变量 | 默认值 | 说明 |
@@ -229,8 +262,13 @@ AGENT_CONSOLE_MODE=mock AGENT_FLOW_WORKSPACE=/tmp/agent-console-demo node server
 | `AGENT_FLOW_WORKSPACE` | 当前工作目录 | 被协作的工作区；界面设置可覆盖并持久化到 `.data/config.json` |
 | `AGENT_CONSOLE_DATA` | `<console>/.data` | 控制台配置目录（`config.json`，0600） |
 | `AGENT_CONSOLE_MODE` | `t3` | `t3` 真实线程 / `mock` 本地演示（界面可切换） |
-| `T3_ACP_MCP_ENDPOINT` / `T3_MCP_ENDPOINT` | `http://127.0.0.1:3773/mcp` | T3 Code MCP 端点 |
-| `T3_ACP_MCP_AUTHORIZATION` / `T3_MCP_TOKEN` | 无 | MCP 认证（支持 `Bearer ...` 或裸 Token） |
+| `AGENT_CONSOLE_T3_TRANSPORT` | `mcp` | `t3` 模式通道：`mcp`（兼容父线程）/ `cli`（官方 `t3 thread` 独立线程，无需 Token）/ `workflow`（官方 `t3 workflow`） |
+| `AGENT_CONSOLE_T3_BASE_DIR` | 无 | 可选：显式指定 T3 数据目录（等价于 `T3CODE_HOME`） |
+| `AGENT_CONSOLE_T3_PROVIDER` / `AGENT_CONSOLE_T3_MODEL` | 无 | 可选：目标项目无默认模型时传给 `cli`/`workflow` 通道 |
+| `AGENT_CONSOLE_WORKFLOW_NAME` | `agent-console-step` | 可选：`workflow` 通道使用的官方工作流名称 |
+| `AGENT_CONSOLE_BOSS_THREAD_ID` | 无 | 可选：`cli`/`workflow` 通道在任务 `DONE`/`WAITING_APPROVAL`/`BLOCKED` 时自动通知该老板线程（去重） |
+| `T3_ACP_MCP_ENDPOINT` / `T3_MCP_ENDPOINT` | `http://127.0.0.1:3773/mcp` | T3 Code MCP 端点（仅 `mcp` 通道） |
+| `T3_ACP_MCP_AUTHORIZATION` / `T3_MCP_TOKEN` | 无 | MCP 认证（仅 `mcp` 通道；支持 `Bearer ...` 或裸 Token） |
 | `AGENT_CONSOLE_STEP_TIMEOUT_MS` | `600000` | 单步等待员工线程完成超时（毫秒） |
 | `AGENT_CONSOLE_PARENT_RETRY_MS` | `10000` | `parent_not_active` 后自动重试间隔（毫秒，最小 100） |
 
@@ -277,6 +315,8 @@ AGENT_CONSOLE_MODE=mock AGENT_FLOW_WORKSPACE=/tmp/agent-console-demo node server
 | `POST` | `/api/t3/test` | 测试 T3 Code MCP 连接 |
 | `GET` | `/api/templates` | 内置计划模板与示例角色列表 |
 | `GET` | `/api/employees` | 读取并校验员工线程注册表 |
+| `POST` | `/api/employees/bind` | `{employeeId, threadId, role, roleFile, link, force}` 将已有线程绑定为固定员工（已有活跃线程需 `force: true`） |
+| `POST` | `/api/employees/retire` | `{employeeId}` 将员工标记为 `retired` |
 | `POST` | `/api/workspace/bootstrap` | 初始化示例角色、模板、`.gitignore`、注册表（可传 `workspaceRoot`） |
 | `GET/POST` | `/api/tasks` | 任务摘要列表 / 创建任务（可 `autoRun`） |
 | `GET` | `/api/tasks/:id` | 任务详情：`task`、完整 `state`、`ready`、`events`、`running` |
@@ -326,6 +366,9 @@ npm run test:e2e  # 独立进程 + 外部工作区的内容团队 4 步 mock E2E
 
 # 真实 T3 冒烟（默认跳过；需在 T3 Code 线程终端运行，会创建真实员工线程并消耗模型调用）
 AGENT_CONSOLE_LIVE_T3=1 npm run smoke:t3
+
+# 官方 CLI / Workflow 隔离实机冒烟（默认跳过；会启动临时隔离 T3 服务）
+AGENT_CONSOLE_LIVE_T3_CLI=1 AGENT_CONSOLE_T3_PROVIDER=<provider> AGENT_CONSOLE_T3_MODEL=<model> npm run smoke:cli
 ```
 
 CI（`.github/workflows/test.yml`）在 `pull_request`、`push main`、`workflow_dispatch` 上运行：static job（自动语法检查 + 文档契约 + CLI 测试）+ Node 18/20/24 × Python 3.9/3.11 测试矩阵（含独立进程 mock E2E）；任一失败不应合并/上库。真实 T3 线程与真机能力属于需人工/受控环境 smoke 的 `[BOUND]` 验证项，见 `docs/testing.md` 的发布检查清单。

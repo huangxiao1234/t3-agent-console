@@ -1928,6 +1928,31 @@ function renderSettingsPage() {
           </div>
           <div class="form-grid" style="margin-top:10px">
             <div class="field">
+              <label>T3 传输通道</label>
+              <select class="input" id="cfg-transport">
+                <option value="mcp" ${(cfg.t3Transport || "mcp") === "mcp" ? "selected" : ""}>MCP（兼容父线程上下文）</option>
+                <option value="cli" ${cfg.t3Transport === "cli" ? "selected" : ""}>官方 t3 CLI（独立线程，推荐）</option>
+                <option value="workflow" ${cfg.t3Transport === "workflow" ? "selected" : ""}>官方 t3 Workflow（agent-console-step）</option>
+              </select>
+              <div class="hint">CLI/Workflow 不依赖父线程 MCP Token；Workflow 需先安装工作流并在 T3 服务中启用 Workflows。</div>
+            </div>
+            <div class="field">
+              <label>老板线程 ID（可选，用于完成/审批/阻塞通知）</label>
+              <input class="input mono" id="cfg-boss-thread" value="${esc(cfg.bossThreadId || "")}" placeholder="仅 CLI/Workflow 通道生效" />
+            </div>
+            <div class="field">
+              <label>T3 数据目录（可选，T3CODE_HOME）</label>
+              <input class="input mono" id="cfg-basedir" value="${esc(cfg.t3BaseDir || "")}" placeholder="留空使用默认 ~/.t3" />
+            </div>
+            <div class="field">
+              <label>默认 Provider（可选，CLI/Workflow）</label>
+              <input class="input mono" id="cfg-provider" value="${esc(cfg.t3Provider || "")}" placeholder="项目无默认模型时填写" />
+            </div>
+            <div class="field">
+              <label>默认 Model（可选，CLI/Workflow）</label>
+              <input class="input mono" id="cfg-model" value="${esc(cfg.t3Model || "")}" placeholder="与 Provider 成对填写" />
+            </div>
+            <div class="field">
               <label>项目 ID（可选，覆盖自动发现）</label>
               <input class="input mono" id="cfg-project" value="${esc(cfg.projectId || "")}" placeholder="留空则使用 MCP 当前线程的 projectId" />
             </div>
@@ -2012,6 +2037,11 @@ function bindSettingsEvents() {
 async function saveSettings(button) {
   const workspaceRoot = $("#cfg-workspace")?.value.trim();
   const mode = $("input[name='cfg-mode']:checked")?.value || "t3";
+  const t3Transport = $("#cfg-transport")?.value || "mcp";
+  const t3BaseDir = $("#cfg-basedir")?.value.trim();
+  const t3Provider = $("#cfg-provider")?.value.trim();
+  const t3Model = $("#cfg-model")?.value.trim();
+  const bossThreadId = $("#cfg-boss-thread")?.value.trim();
   const t3Endpoint = $("#cfg-endpoint")?.value.trim();
   const t3Token = $("#cfg-token")?.value.trim();
   const clearT3Token = Boolean($("#cfg-clear-token")?.checked);
@@ -2021,6 +2051,11 @@ async function saveSettings(button) {
   const body = {
     workspaceRoot,
     mode,
+    t3Transport,
+    t3BaseDir,
+    t3Provider,
+    t3Model,
+    bossThreadId,
     t3Endpoint,
     projectId,
     environmentId,
