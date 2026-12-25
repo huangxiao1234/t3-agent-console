@@ -458,3 +458,338 @@ test("server runs cli transport end-to-end, tracks run_id and approval workflowR
     await removeDir(tmp);
   }
 });
+
+// Golden JSON schema contract tests captured verbatim from official `t3 v0.1.17`.
+// If T3 Code changes any CLI JSON field name or nesting, update both the fixtures
+// and `lib/t3-cli-bridge.mjs` deliberately.
+test("golden contract (t3 v0.1.17): thread start/send/show/list JSON shapes", async () => {
+  const threadId = "mcp:1d84f9df-be29-4bac-9451-f2a6fef1a7ff";
+  const projectId = "e91fa27f-98f0-4275-94e8-7e63de7d26e7";
+  const run1 = "run:thread:mcp%3A1d84f9df-be29-4bac-9451-f2a6fef1a7ff:ordinal:1";
+  const run2 = "run:thread:mcp%3A1d84f9df-be29-4bac-9451-f2a6fef1a7ff:ordinal:2";
+  const link = `https://app.t3.codes/threads/${projectId}/${threadId}`;
+  let showCalls = 0;
+
+  const cliImpl = async (args) => {
+    if (args[0] === "thread" && args[1] === "list") {
+      // Top-level JSON array (not wrapped in { threads: [...] }).
+      return [
+        {
+          threadId,
+          projectId,
+          title: "Probe CLI",
+          link,
+          status: "running",
+          parentThreadId: null,
+        },
+      ];
+    }
+    if (args[0] === "thread" && args[1] === "start") {
+      // Real `thread start` does NOT include `link`.
+      return { threadId, projectId, runId: run1 };
+    }
+    if (args[0] === "thread" && args[1] === "send") {
+      return {
+        threadId,
+        link,
+        messageId: "message:mcp:1d84f9df-be29-4bac-9451-f2a6fef1a7ff:2",
+        runId: run2,
+        status: "queued",
+        delivery: "queued",
+      };
+    }
+    if (args[0] === "thread" && args[1] === "show") {
+      showCalls += 1;
+      if (args[2] === "mcp:failed-thread") {
+        return {
+          thread: {
+            threadId: "mcp:failed-thread",
+            projectId,
+            title: "Probe Failed",
+            link,
+            status: "failed",
+            latestRunId: run1,
+            activeRunId: null,
+            parentThreadId: null,
+            runCount: 1,
+          },
+          messages: [{ role: "user", runId: run1, text: "do task" }],
+          error: "You\u2019ve hit your usage limit. Try again later.",
+        };
+      }
+      if (showCalls <= 2) {
+        // Call 1: launch metadata lookup for `link`. Call 2: wait poll while run1 is active and run2 is queued.
+        return {
+          thread: {
+            threadId,
+            projectId,
+            title: "Probe CLI",
+            link,
+            status: "running",
+            latestRunId: run2,
+            activeRunId: run1,
+            parentThreadId: null,
+            runCount: 2,
+          },
+          messages: [{ role: "user", runId: run1, text: "first turn" }],
+          error: null,
+        };
+      }
+      return {
+        thread: {
+          threadId,
+          projectId,
+          title: "Probe CLI",
+          link,
+          status: "completed",
+          latestRunId: run2,
+          activeRunId: null,
+          parentThreadId: null,
+          runCount: 2,
+        },
+        messages: [
+          { role: "user", runId: run1, text: "first turn" },
+          { role: "assistant", runId: run1, text: "direct chat noise" },
+          { role: "user", runId: run2, text: "second turn" },
+          {
+            role: "assistant",
+            runId: run2,
+            text: "STATUS: PASS\nARTIFACT: out.md\nSUMMARY: golden ok\nNEXT_ACTION: done",
+          },
+        ],
+        error: null,
+      };
+    }
+    throw new Error(`unexpected cli call: ${args.join(" ")}`);
+  };
+
+  const bridge = new T3CliBridge({
+    transport: "cli",
+    projectId,
+    pollMs: 20,
+    cliImpl,
+  });
+
+  const conn = await bridge.testConnection();
+  assert.equal(conn.ok, true);
+  assert.equal(conn.threadCount, 1);
+
+  const launched = await bridge.launch({ title: "Probe CLI", message: "first turn" });
+  assert.equal(launched.threadId, threadId);
+  assert.equal(launched.projectId, projectId);
+  assert.equal(launched.runId, run1);
+  assert.equal(launched.link, link);
+
+  const sent = await bridge.send({ threadId, message: "second turn" });
+  assert.equal(sent.runId, run2);
+  assert.equal(sent.messageId, "message:mcp:1d84f9df-be29-4bac-9451-f2a6fef1a7ff:2");
+  assert.equal(sent.status, "queued");
+  assert.equal(sent.delivery, "queued");
+
+  const waited = await bridge.wait({ threadId, runId: run2, timeoutMs: 1000 });
+  assert.equal(waited.timedOut, false);
+  assert.equal(waited.status, "completed");
+
+  const read = await bridge.read({ threadId, runId: run2 });
+  assert.equal(read.protocol.ok, true);
+  assert.equal(read.protocol.status, "PASS");
+  assert.equal(read.protocol.summary, "golden ok");
+
+  const failedWait = await bridge.wait({
+    threadId: "mcp:failed-thread",
+    runId: run2,
+    timeoutMs: 500,
+  });
+  assert.equal(failedWait.timedOut, false);
+  assert.equal(failedWait.status, "failed");
+  assert.match(failedWait.error, /usage limit/);
+
+  const failedRead = await bridge.read({ threadId: "mcp:failed-thread", runId: run2 });
+  assert.equal(failedRead.lastAssistantText, "");
+  assert.match(failedRead.error, /usage limit/);
+});
+
+test("golden contract (t3 v0.1.17): workflow start/show/cancel JSON shapes", async () => {
+  const wfRunId = "5582e47217ad98c573b5cb52d1190412";
+  const wfThreadId = "workflow:emp-5582e47217ad98c5";
+  const wfLink = `https://app.t3.codes/threads/proj-1/${wfThreadId}`;
+  let wfShowCalls = 0;
+
+  const cliImpl = async (args) => {
+    if (args[0] === "workflow" && args[1] === "start") {
+      return {
+        run: {
+          runId: wfRunId,
+          workflow: "agent-console-step",
+          version: 1,
+          title: "员工-Golden",
+          status: "running",
+          detail: null,
+          result: null,
+          pauses: 0,
+          retired: false,
+          resumesAt: null,
+          parentRunId: null,
+          parentStep: null,
+          startedAt: "2026-12-25T10:00:00.000Z",
+          updatedAt: "2026-12-25T10:00:00.000Z",
+          endedAt: null,
+        },
+        steps: [],
+      };
+    }
+    if (args[0] === "workflow" && args[1] === "show") {
+      wfShowCalls += 1;
+      if (wfShowCalls <= 2) {
+        return {
+          run: {
+            runId: wfRunId,
+            workflow: "agent-console-step",
+            version: 1,
+            title: "员工-Golden",
+            status: "waiting",
+            detail: "agent employee",
+            result: null,
+            pauses: 0,
+            retired: false,
+            resumesAt: null,
+            parentRunId: null,
+            parentStep: null,
+            startedAt: "2026-12-25T10:00:00.000Z",
+            updatedAt: "2026-12-25T10:00:01.000Z",
+            endedAt: null,
+          },
+          steps: [
+            {
+              name: "employee",
+              kind: "agent",
+              status: "running",
+              attempts: 2,
+              detail: null,
+              threadId: wfThreadId,
+              result: null,
+              startedAt: "2026-12-25T10:00:00.500Z",
+              endedAt: null,
+            },
+          ],
+        };
+      }
+      return {
+        run: {
+          runId: wfRunId,
+          workflow: "agent-console-step",
+          version: 1,
+          title: "员工-Golden",
+          status: "completed",
+          detail: null,
+          result: {
+            threadId: wfThreadId,
+            text: "STATUS: PASS\nARTIFACT: wf.md\nSUMMARY: golden workflow ok\nNEXT_ACTION: done",
+          },
+          pauses: 0,
+          retired: false,
+          resumesAt: null,
+          parentRunId: null,
+          parentStep: null,
+          startedAt: "2026-12-25T10:00:00.000Z",
+          updatedAt: "2026-12-25T10:00:05.000Z",
+          endedAt: "2026-12-25T10:00:05.000Z",
+        },
+        steps: [
+          {
+            name: "employee",
+            kind: "agent",
+            status: "completed",
+            attempts: 2,
+            detail: null,
+            threadId: wfThreadId,
+            result: { threadId: wfThreadId },
+            startedAt: "2026-12-25T10:00:00.500Z",
+            endedAt: "2026-12-25T10:00:05.000Z",
+          },
+        ],
+      };
+    }
+    if (args[0] === "thread" && args[1] === "show") {
+      return {
+        thread: {
+          threadId: wfThreadId,
+          projectId: "proj-1",
+          link: wfLink,
+          parentThreadId: null,
+        },
+        messages: [{ role: "system", text: "workflow context" }],
+        error: null,
+      };
+    }
+    if (args[0] === "workflow" && args[1] === "cancel") {
+      return {
+        run: {
+          runId: wfRunId,
+          workflow: "agent-console-step",
+          version: 1,
+          title: "员工-Golden",
+          status: "cancelled",
+          detail: "probe complete",
+          result: null,
+          pauses: 0,
+          retired: false,
+          resumesAt: null,
+          parentRunId: null,
+          parentStep: null,
+          startedAt: "2026-12-25T10:00:00.000Z",
+          updatedAt: "2026-12-25T10:00:06.000Z",
+          endedAt: "2026-12-25T10:00:06.000Z",
+        },
+        steps: [
+          {
+            name: "employee",
+            kind: "agent",
+            status: "failed",
+            attempts: 2,
+            detail: "cancelled",
+            threadId: wfThreadId,
+            result: null,
+            startedAt: "2026-12-25T10:00:00.500Z",
+            endedAt: "2026-12-25T10:00:06.000Z",
+          },
+        ],
+      };
+    }
+    throw new Error(`unexpected cli call: ${args.join(" ")}`);
+  };
+
+  const bridge = new T3CliBridge({
+    transport: "workflow",
+    projectId: "proj-1",
+    pollMs: 20,
+    cliImpl,
+  });
+
+  const launched = await bridge.launch({
+    title: "员工-Golden",
+    message: "run golden",
+    dispatchId: "dispatch-golden-1",
+  });
+  assert.equal(launched.workflowRunId, wfRunId);
+  assert.equal(launched.threadId, wfThreadId);
+  assert.equal(launched.link, wfLink);
+
+  const waited = await bridge.wait({
+    threadId: wfThreadId,
+    workflowRunId: wfRunId,
+    timeoutMs: 1000,
+  });
+  assert.equal(waited.timedOut, false);
+  assert.equal(waited.status, "completed");
+
+  const read = await bridge.read({ threadId: wfThreadId, workflowRunId: wfRunId });
+  assert.equal(read.protocol.ok, true);
+  assert.equal(read.protocol.summary, "golden workflow ok");
+  assert.equal(read.error, null);
+
+  const cancelled = await bridge.interrupt({ threadId: wfThreadId, workflowRunId: wfRunId });
+  assert.equal(cancelled.interrupted, true);
+  assert.equal(cancelled.raw.run.status, "cancelled");
+  assert.equal(cancelled.raw.steps[0].status, "failed");
+});

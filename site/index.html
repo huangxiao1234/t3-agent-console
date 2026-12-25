@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="light" />
   <title>T3 Agent Console · 一句话拉起一支能长期干活的 AI 团队</title>
-  <meta name="description" content="寄生于 T3 Code 原生独立线程的极薄确定性多员工编排层：一句话随叫随建、随时绕过老板直聊不串单、0 Token 推进 DAG、知识边界由你说了算。" />
+  <meta name="description" content="寄生于 T3 Code 原生独立线程的极薄确定性多员工编排层：一句话随叫随建、随时绕过老板直聊不串单、纯 Node 确定性 DAG（编排不唤醒老板模型）、知识边界由你说了算。" />
   <meta property="og:title" content="T3 Agent Console · 一句话拉起一支能长期干活的 AI 团队" />
   <meta property="og:description" content="不另起聊天客户端 · 不 fork T3 Code · 零外部依赖 · 零数据库 · 零遥测。" />
   <meta property="og:type" content="website" />
@@ -734,7 +734,7 @@
       </div>
       <h1>一句话，拉起一支能长期干活的 AI 团队</h1>
       <p class="lead">
-        不另起聊天客户端、不配工单看板。把 <strong>T3 Code 独立顶层线程</strong>变成你的固定员工——<strong>随时绕过老板直聊</strong>、<strong>0 Token 推进 DAG</strong>、<strong>知识边界完全由你说了算</strong>。
+        不另起聊天客户端、不配工单看板。把 <strong>T3 Code 独立顶层线程</strong>变成你的固定员工——<strong>随时绕过老板直聊</strong>、<strong>编排流转不唤醒老板模型</strong>、<strong>知识边界完全由你说了算</strong>。
       </p>
       <div class="hero-actions">
         <a class="btn btn-primary" href="#quickstart">30 秒上手</a>
@@ -750,7 +750,7 @@
         <div class="demo-bar">
           <div class="dots" aria-hidden="true"><span></span><span></span><span></span></div>
           <span>t3-agent-console · 点击左侧线程切换视角</span>
-          <span class="demo-badge">t3 CLI · 0 Token 调度</span>
+          <span class="demo-badge">t3 CLI · 确定性 DAG</span>
         </div>
         <div class="demo-body">
           <aside class="demo-sidebar" aria-label="模拟员工列表">
@@ -786,8 +786,8 @@
           <div class="metric-label">外部依赖 / 数据库 / 遥测</div>
         </div>
         <div class="metric">
-          <div class="metric-num">0 Token</div>
-          <div class="metric-label">中间步骤 DAG 状态机调度</div>
+          <div class="metric-num">不耗编排</div>
+          <div class="metric-label">中间步骤 DAG 状态机流转不唤醒老板</div>
         </div>
         <div class="metric">
           <div class="metric-num">2,800 字</div>
@@ -953,7 +953,7 @@
               <td>中间步骤流转成本</td>
               <td>反复唤醒主管读评论</td>
               <td>视模型决定</td>
-              <td class="col-hl"><strong>0 Token 纯 Node DAG</strong></td>
+              <td class="col-hl"><strong>纯 Node DAG（不唤醒老板）</strong></td>
             </tr>
             <tr>
               <td>人机并发防串单</td>
@@ -1009,7 +1009,7 @@
         dag: true,
         messages: [
           { role: "user", label: "你 → 老板", text: "安排验证员 A/B 并行复核最新改动，汇总给架构师出结论，完成后通知我。" },
-          { role: "assistant", label: "老板 → 立刻返回（不阻塞当前对话）", text: "已提交任务 20261225-verify（DAG 由纯 Node 引擎 0 Token 推进）。我们可以继续聊别的事，完成后我会主动汇报。" },
+          { role: "assistant", label: "老板 → 立刻返回（不阻塞当前对话）", text: "已提交任务 20261225-verify（DAG 由纯 Node 确定性引擎推进，流转不唤醒老板）。我们可以继续聊别的事，完成后我会主动汇报。" },
           { role: "notify", label: "Console 自动通知（已去重）", pre: "[Agent Console 通知] 任务已完成\n- task_id: 20261225-verify\n- status: DONE（PASS 4/4）\n- 产物: .agent-flow/20261225-verify/handoffs/summary.md" }
         ]
       },

@@ -1104,7 +1104,7 @@ function renderTaskDetailPage() {
         <div class="panel-body">
           ${eventsHtml}
           <div class="callout" style="margin-top:12px">
-            控制台以编排器身份推进状态：调用 <code>agent_flow.py</code> 计算 ready/start/finish，并通过 T3 Code MCP 工具 <code>t3_thread_launch</code> / <code>t3_thread_send</code> / <code>t3_thread_wait</code> / <code>t3_thread_read</code> 与员工线程交互。
+            控制台以编排器身份推进状态：通过纯 Node 引擎（<code>lib/dag-state.mjs</code>）计算 ready/start/finish，并通过 T3 通道（默认官方 <code>t3</code> CLI，或 MCP 工具 <code>t3_thread_launch</code> / <code>t3_thread_send</code> / <code>t3_thread_wait</code> / <code>t3_thread_read</code>）与员工线程交互。
           </div>
         </div>
       </div>
@@ -1871,7 +1871,7 @@ function renderSettingsPage() {
           <div class="field">
             <label>工作区根目录（绝对路径）</label>
             <input class="input mono" id="cfg-workspace" value="${esc(cfg.workspaceRoot)}" placeholder="/path/to/your/project" />
-            <div class="hint">引擎脚本 engine/agent_flow.py 会以该目录为 cwd 执行，任务文件写入 <code>.agent-flow/&lt;task_id&gt;/</code>。</div>
+            <div class="hint">纯 Node 引擎 <code>lib/dag-state.mjs</code> 会直接读写该目录下的任务文件 <code>.agent-flow/&lt;task_id&gt;/</code>。</div>
           </div>
           <div class="inline-row" style="margin-top:12px">
             <button class="btn ghost" type="button" data-action="bootstrap-workspace">${icon("file")} 初始化示例角色、模板与注册表</button>
@@ -2014,7 +2014,7 @@ function renderSettingsPage() {
             <div class="panel-title">${icon("branch")} 引擎与模板</div>
           </div>
           <dl class="kv-list">
-            <dt>工作流引擎</dt><dd class="mono">engine/agent_flow.py (Python 3.9+)</dd>
+            <dt>工作流引擎</dt><dd class="mono">lib/dag-state.mjs (Node.js 18+)</dd>
             <dt>交接模板</dt><dd class="mono">engine/templates/</dd>
             <dt>示例角色</dt><dd class="mono">assets/roles/ (${(state.roles || []).length} 个)</dd>
             <dt>运行期文件</dt><dd class="mono">.agent-flow/employees.json, .agent-flow/&lt;task_id&gt;/</dd>

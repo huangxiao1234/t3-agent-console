@@ -1,6 +1,6 @@
 # T3 Agent Console
 
-**一句话拉起一支能长期干活的 AI 团队——寄生在 T3 Code 原生独立线程里，随时直聊、零 Token 推进 DAG、知识边界由你说了算。**
+**一句话拉起一支能长期干活的 AI 团队——寄生在 T3 Code 原生独立线程里，随时直聊、纯 Node 确定性 DAG（编排流转不唤醒老板模型）、知识边界由你说了算。**
 
 > 不另起聊天客户端 · 不 fork T3 Code · 零外部依赖 · 零数据库 · 零遥测 · [产品首页 ↗](https://wonghiu45.github.io/t3-agent-console/)
 
@@ -13,7 +13,7 @@
 
 - **一句话随叫随建，派完就能继续聊** — 直接说“建 4 个员工，先 A 再 B/C 并行最后 D，现在就跑”，Agent 现场建角色、建 DAG、起独立线程并后台推进；**默认走官方 `t3` CLI**，无需 MCP Token 或前台保活，任务完成/待审批/阻塞自动通知老板。
 - **随时绕过老板直聊，人机并发不串单** — 每个员工都是 T3 左侧可见的**独立顶层线程**。简单事直接点进去找它聊；即使它正在干老板派的活，也可原生排队，框架严格按 `run_id` 精确认领回传，绝不串单。
-- **零 Token 确定性 DAG 编排** — 中间步骤流转由纯 Node 进程内状态机（`lib/dag-state.mjs`）推进，**0 LLM Token**；支持任意无环依赖、并发 fan-out / fan-in、独立重试预算、人工审批、产物强校验（`strict`）与级联重置。
+- **纯 Node 确定性 DAG 编排** — 中间步骤流转由进程内状态机（`lib/dag-state.mjs`）推进，**编排流转本身不唤醒老板模型、不耗编排 Token**（仅老板规划与员工回合消耗 Token）；支持任意无环依赖、并发 fan-out / fan-in、独立重试预算、人工审批、产物强校验（`strict`）与级联重置。
 - **知识隔离 / 共享，完全由你说了算** — 按员工或步骤配置 `knowledge_mode`（`auto` / `none` / `shared` / `scoped`）与 `knowledge_dirs`，同工种共享还是隔离精确可控；换架构师留验证员、单步临时换角色规范（`role_file`）都不污染注册表。
 - **按第一性原理省 Token** — 续轮精简 Prompt（不再重复要求重读角色文件）、复用无重置线程防双倍注入、经验包总上限截断（`2800` 字）、Top-k 知识摘要 + 四行协议（≤200 字）；达到 `rotateAfterRuns` **自动归档旧线程并开新线程接棒**，打破长对话 $O(N^2)$ 膨胀，每次 `PASS` 自动记入 `log.jsonl` 成本账本。
 - **极轻纯本地可控** — 只需 Node.js 18+，无构建、无 npm 依赖、无遥测；框架代码仓与你的工作区资产彻底分离（升级不冲突），并预留员工级 `environmentId`（MCP 通道可路由至 T3 链接的远端环境）。
@@ -22,7 +22,7 @@
 | --- | --- | --- | --- |
 | 启动门槛 | 先建员工、Squad、工单卡 | 一句话 | **一句话现场建队并开跑** |
 | 长期员工 & 绕过老板直聊 | 需进工单评论流 | ❌ 一次性 | **✅ T3 原生顶层线程** |
-| 中间步骤流转成本 | 反复唤醒主管读评论 | 视模型决定 | **0 Token 纯 Node DAG** |
+| 中间步骤流转成本 | 反复唤醒主管读评论 | 视模型决定 | **纯 Node DAG（不唤醒老板）** |
 | 知识库按岗位硬隔离 | 需自配 | ❌ | **✅ `none` / `scoped` / `shared`** |
 | 长对话防膨胀 | 需自建压缩 | 一次性 | **✅ 精简续轮 + 自动轮转接棒** |
 
@@ -88,14 +88,14 @@ Agent 会自动创建这 4 个角色和 4 步串行 DAG（剪辑 → 文案 → 
 - **交付与验证**：“要求在真机上验证”“只读、不写配置、不加压”“输出报告+原始数据”“先调研再给实验计划”“充分研讨/交叉评审”；
 - **成果归属**：“研究资产归档到 research 仓库”“新增角色/模板不要改动 console 仓库”。
 
-> 最小前置条件：本机有 T3 Code（已登录模型账号）以及 Node.js 18+、Python 3.9+。如果你只想先看效果、没有 T3 环境，直接说“用本地模拟模式执行一次”即可，Agent 会用 `mock` 桥模拟员工线程，不调用真实模型、不操作真机。
+> 最小前置条件：本机有 T3 Code（已登录模型账号）以及 Node.js 18+。如果你只想先看效果、没有 T3 环境，直接说“用本地模拟模式执行一次”即可，Agent 会用 `mock` 桥模拟员工线程，不调用真实模型、不操作真机。
 
 ---
 
 ## 能力与设计要点
 
 - **真实 T3 Code 集成**：通过 T3 Code 官方 MCP 端点调用 `t3_thread_launch` / `t3_thread_send` / `t3_thread_wait` / `t3_thread_read` / `t3_environment_read` / `t3_thread_list` 等工具。
-- **零外部依赖**：Node.js 18+（仅标准库）+ Python 3.9+（内置工作流引擎）+ 原生前端；无需数据库、构建工具或 npm install。
+- **零外部依赖**：Node.js 18+（仅标准库，含进程内 `lib/dag-state.mjs` 工作流引擎）+ 原生前端；无需 Python、数据库、构建工具或 npm install。
 - **不 fork T3 Code**：作为独立 sidecar 控制台接入已安装的 T3 Code，升级 T3 Code 不冲突；也内置「本地演示模拟」模式，无需 T3 环境即可体验完整界面和工作流。
 - **通用多员工协作**：支持 1..N 个员工、任意无环依赖 DAG、可复用线程注册表、每步独立重试预算、审批透传与 `BLOCKED` 熔断；**不同员工的 ready 步骤并行执行**（同一员工线程串行），fan-in 汇总自动等待全部依赖完成；步骤可用 `role_file`（或计划员工的 `role_file`）临时覆盖角色规范，**不修改注册表的员工默认角色**。
 - **上下文治理与员工长期经验**：每步可选 `context_policy`（`auto` / `resume` / `fresh` / `checkpoint`）；员工经验沉淀到 `.agents/employees/<id>/`（`memory.md`/`task-index.md` 每次 PASS 自动生成，`playbook.md` 按需/经验卡/seed 生成），新任务自动注入压缩经验包 + 共享知识库 Top-k 摘要，避免把全部历史对话塞入上下文；任务 PASS 后自动记录经验并支持可选经验卡 inbox。
@@ -120,7 +120,7 @@ Agent 会自动创建这 4 个角色和 4 步串行 DAG（剪辑 → 文案 → 
 | **父线程恢复 / 托管** | `parent_not_active` 自动暂停重试（不 BLOCKED）、`parent-wait.json` 可见、`GET /api/tasks/:id` 返回 `parent_wait`；`scripts/host-watch.mjs --task <id>` 在 T3 线程前台托管并保持上下文活跃；`AGENT_CONSOLE_PARENT_RETRY_MS` 可调重试间隔 |
 | **知识/证据治理** | 自动过滤 `superseded_by` 旧知识条目、erratum 警示、更新日期优先；默认 Prompt 注入“否定性结论三要素 + 失败归因”；`scripts/workspace-lock.mjs` 共享文件锁；`step.role_file` 任务级角色覆盖不污染注册表 |
 | **启动预检** | `/api/health` 返回 `workspaceWritable` / `workspaceWriteError`；启动日志警告不可写；任务创建前检查，不可写返回 503 并给出明确错误 |
-| **只读预检与计划预览** | `GET /api/preflight` / `npm run preflight` 报告 Python/Node、工作区可写性、角色、模板、注册表、知识库与连接来源/模式；`POST /api/plan/preview` / `npm run preflight -- --plan <plan.json> --request "..."` 列出每步 Top-k 知识来源与预计注入字符；新建任务页实时展示预估 |
+| **只读预检与计划预览** | `GET /api/preflight` / `npm run preflight` 报告 Node、工作区可写性、角色、模板、注册表、知识库与连接来源/模式；`POST /api/plan/preview` / `npm run preflight -- --plan <plan.json> --request "..."` 列出每步 Top-k 知识来源与预计注入字符；新建任务页实时展示预估 |
 | **增量事件与轮询优化** | `STATE.json` 每次保存递增 `state_version`；服务端按状态版本缓存 status/ready 与任务列表摘要；`GET /api/tasks/:id/events?offset=字节游标` 增量读取、截断自动 reset；前端按字节游标增量追加日志、终态降频到 8s、详情显示最近成功刷新时间 |
 | **headless UI smoke** | `npm run smoke:ui` 启动临时 mock 服务用本机 Chrome/Chromium 无头渲染任务列表、任务详情日志与新建任务页（含注入预估）；无浏览器时默认跳过，`--require-browser` 强制要求 |
 
@@ -129,7 +129,7 @@ Agent 会自动创建这 4 个角色和 4 步串行 DAG（剪辑 → 文案 → 
 ```mermaid
 flowchart LR
     U[浏览器 SPA<br/>public/] -->|REST /api| S[Node HTTP Server<br/>server.mjs]
-    S -->|spawn CLI| E[agent_flow.py<br/>DAG / STATE.json 引擎]
+    S -->|in-process| E[lib/dag-state.mjs<br/>DAG / STATE.json 引擎]
     S -->|Runner 自动推进| R[Task Runner<br/>ready → start → dispatch → wait → finish]
     R -->|MCP Streamable HTTP JSON-RPC| T[T3 Code MCP 端点<br/>127.0.0.1:3773/mcp]
     T -->|t3_thread_launch / send / wait / read| W[N 个可复用员工线程]
@@ -141,13 +141,13 @@ flowchart LR
 
 ### 一次任务的执行过程
 
-1. 在「新建任务」选模板或自定义员工/步骤/DAG，提交后控制台写入 `.agent-flow/<task_id>/plan.json` 并调用 `agent_flow.py init --plan` 生成 `STATE.json`。
-2. 自动推进器循环读取状态：检查 `WAITING_APPROVAL` / `BLOCKED` / `DONE`；取 `PENDING` 且依赖全部 `PASS`/`SKIPPED` 的 ready 步骤；调用 `agent_flow.py start`。
+1. 在「新建任务」选模板或自定义员工/步骤/DAG，提交后控制台写入 `.agent-flow/<task_id>/plan.json` 并调用 `engine.init`（`lib/dag-state.mjs`）生成 `STATE.json`。
+2. 自动推进器循环读取状态：检查 `WAITING_APPROVAL` / `BLOCKED` / `DONE`；取 `PENDING` 且依赖全部 `PASS`/`SKIPPED` 的 ready 步骤；调用 `engine.start`。
 3. 解析目标员工线程：
    - 无记录 / `uninitialized` / 空 `threadId` / `retired` → 调用 `t3_thread_launch` 创建并登记到 `.agent-flow/employees.json`；
    - `active` → 调用 `t3_thread_send` 复用；新任务默认 `freshContext: true`（并注入员工长期经验包 + 知识库 Top-k 摘要），同任务后续步骤默认 `freshContext: false`；步骤可用 `context_policy` 覆盖为 `resume` / `fresh` / `checkpoint`（checkpoint 重置历史并注入框架压缩的任务状态摘要）。
 4. 发送自包含 Prompt（角色规范、任务/步骤、输入、输出、验收标准、允许写入边界、失败摘要、压缩后的经验/知识/checkpoint、可选经验卡 inbox 路径），随后循环 `t3_thread_wait` 等待并用 `t3_thread_read` 读取最终 assistant 消息。
-5. 解析严格四行协议 `STATUS / ARTIFACT / SUMMARY / NEXT_ACTION`，校验声明的输出文件存在；调用 `agent_flow.py finish` 记录 `PASS` / `FAIL` / `SKIPPED`：
+5. 解析严格四行协议 `STATUS / ARTIFACT / SUMMARY / NEXT_ACTION`，校验声明的输出文件存在；调用 `engine.finish` 记录 `PASS` / `FAIL` / `SKIPPED`：
    - `FAIL` 预算内自动 `retry_count += 1` 并回到 `PENDING`，同一线程带失败摘要重试；耗尽 → `BLOCKED`；
    - 员工 `BLOCKED` → 标记 `WAITING_APPROVAL`，界面出现审批卡片；批准后优先由 Runner 在原员工租约内发送恢复指令并继续等待，拒绝则 `BLOCKED`。
    - 每次派发生成唯一 `dispatch_id` 并写入 `STATE.json` 与任务目录 `dispatch-<step>.json`；恢复 `RUNNING` 步骤前核对派发记录、员工线程与 `last_task_id`。若暂停期间该员工线程已被其他任务使用或派发状态无法确认，任务明确 `BLOCKED` 要求核对，不会把别的任务回传记成本步骤结果。
@@ -165,7 +165,7 @@ flowchart LR
 - 历史知识种子化：`node scripts/employee-memory.mjs seed` 可从共享知识库为现有员工生成初始经验包；`show`/`search`/`preview` 用于查看与调试注入内容。该 CLI 的工作区解析优先级为 `--workspace <dir>` > `AGENT_FLOW_WORKSPACE` > `AGENT_CONSOLE_WORKSPACE`（兼容）> 当前目录。
 - 知识条目元数据可带 `superseded_by` / `erratum` / `updated_at`：框架 Top-k 检索和员工经验种子化默认**跳过 `superseded_by` 非空的旧条目**，带 `erratum` 的有效条目保留并显示警示；需要回看旧条目时显式传 `includeSuperseded: true`（CLI/库层）。已存在的员工经验包可运行 `node scripts/employee-memory.mjs refresh [--dry-run]` 清理旧知识块（保留任务经验、生成 `.bak` 备份）。
 - 并行步骤若必须修改同一共享报告/文件，用 `node scripts/workspace-lock.mjs run --workspace <工作区根> --path <相对路径> -- <命令>` 包裹写入，锁位于 `.agent-flow/.locks/file-*.lock`，跨进程串行且自动释放。
-- 首次使用/排障可先运行只读预检：`node scripts/preflight.mjs --json`（或 `npm run preflight`），支持 `--workspace <dir>`；检查工作区可写性、Python/Node、角色/模板/注册表/知识库和 T3 连接来源，失败退出码 1，不创建任务/不修改工作区。
+- 首次使用/排障可先运行只读预检：`node scripts/preflight.mjs --json`（或 `npm run preflight`），支持 `--workspace <dir>`；检查工作区可写性、Node、角色/模板/注册表/知识库和 T3 连接来源，失败退出码 1，不创建任务/不修改工作区。
 - 计划预览（只读）：`node scripts/preflight.mjs --plan plan.json --request "需求" --json` 输出每步选中的知识条目 id、知识/经验字符数与预计 prompt 字符数；等价 API 为 `POST /api/plan/preview`，控制台新建任务页右侧也会显示“预计注入”。
 
 ### 长任务父线程自愈与托管
@@ -215,8 +215,7 @@ AGENT_FLOW_WORKSPACE=/path/to/t3-agent-workspace node server.mjs
 ### 前置条件
 
 - **T3 Code**（真实模式需要；版本验证过 `0.1.17`，MCP 端点默认 `http://127.0.0.1:3773/mcp`）
-- **Node.js 18+**（当前验证 24.10）
-- **Python 3.9+**（运行内置 `engine/agent_flow.py`）
+- **Node.js 18+**（当前验证 24.10；无需 Python）
 - 一个作为工作区的项目目录（任意目录；控制台会在其中创建 `.agent-flow/` 与 `.agents/roles/`）
 
 ### 方式 A：从 T3 Code 环境启动（真实线程，推荐）
@@ -311,7 +310,7 @@ node scripts/employee.mjs retire --id designer
 - **模板**：`2 人：实现 + 评审`、`3 人：设计 → 实现 → 测试`、`4 人：分析 → 并行前后端 → 评审`、`空白计划`。
 - **员工**：每个员工包含 `employee_id`、显示名、`role_file`（角色规范路径，相对工作区根目录）。新增/修改员工会影响步骤的「执行员工」下拉框。
 - **步骤**：`id`、标题、执行员工、`depends_on` 多选、`max_retries`、`instructions`、`inputs`、`outputs`、`acceptance`。输出路径支持 `<task_id>` 占位符，创建任务时由服务端替换为实际任务 ID。
-- **实时预览**：右侧显示 DAG 图与校验结果；客户端与服务端（`agent_flow.py`）双重校验 ID、依赖存在性、环、未声明员工等。
+- **实时预览**：右侧显示 DAG 图与校验结果；客户端与服务端（`lib/dag-state.mjs`）双重校验 ID、依赖存在性、环、未声明员工等。
 - **创建后立即自动推进**：勾选后控制台立刻启动 Runner；若真实模式未配置 Token，会创建任务但跳过自动启动并给出提示。
 
 ### 任务详情
@@ -319,7 +318,7 @@ node scripts/employee.mjs retire --id designer
 - **DAG 图**：按最长依赖路径分列，箭头显示依赖方向；节点颜色对应状态。点击节点定位到步骤卡片。
 - **步骤卡片**：查看指令、输入、期望输出、验收标准、最近回传摘要、已登记产物；点击产物名通过安全文件接口预览（限制在工作区内，最大 256KB，二进制不展开）。
 - **重置步骤**：弹窗可选「同时重置所有下游步骤」和「将根步骤 retry_count 归零」；可用于处理 `BLOCKED` 或上游返工。
-- **审批卡片**：任务 `WAITING_APPROVAL` 时显示拒绝/批准与备注输入框；批准会调用 `agent_flow.py resolve-approval` 并持久化待续发动作，由 Runner 核对员工租约后向原线程发送恢复指令（`freshContext: false`）再继续推进；父线程暂不可用时保留待发送状态并自动重试，不会停在无人推进的 `RUNNING`。拒绝会将运行中的步骤与任务置为 `BLOCKED`。
+- **审批卡片**：任务 `WAITING_APPROVAL` 时显示拒绝/批准与备注输入框；批准会调用 `engine.resolveApproval`（`lib/dag-state.mjs`）并持久化待续发动作，由 Runner 核对员工租约后向原线程发送恢复指令（`freshContext: false`）再继续推进；父线程暂不可用时保留待发送状态并自动重试，不会停在无人推进的 `RUNNING`。拒绝会将运行中的步骤与任务置为 `BLOCKED`。
 - **开始/继续自动推进**：`RUNNING` 且无自动推进任务时可用；如果上次被停止或控制台重启导致某步骤仍为 `RUNNING`，再次开始会附着到该员工线程等待并读取回传，而不是重复 `start`。
 - **停止自动推进**：设置取消标志，当前等待周期（最多约 5 秒）结束后暂停，不中断正在执行的员工线程；状态保留，可稍后继续。
 - **执行历史与自动化日志**：结构化 `history`（PASS/FAIL/BLOCKED/RESET/SKIP）与实时 `console-events.jsonl` 日志。
@@ -365,18 +364,19 @@ t3-agent-console/
 ├── lib/
 │   ├── config.mjs             # 配置、环境变量回退、Token 脱敏
 │   ├── workspace.mjs          # 工作区/状态/注册表/事件工具与 bootstrap
-│   ├── engine.mjs             # 调用内置 Python 工作流引擎
+│   ├── dag-state.mjs          # 纯 Node 进程内 DAG 状态机与计划校验引擎
+│   ├── engine.mjs             # 引擎封装与跨进程锁（调用 lib/dag-state.mjs）
 │   ├── t3-mcp-client.mjs      # 最小 MCP Streamable HTTP 客户端（JSON-RPC + SSE）
 │   ├── t3-bridge.mjs          # T3 Code 线程工具封装、Prompt 构造、四行协议解析
 │   ├── mock-bridge.mjs        # 本地演示模拟线程
 │   └── runner.mjs             # 自动推进器：ready → start → 派发/复用 → wait/read → finish
 ├── engine/
-│   ├── agent_flow.py          # 通用多员工 DAG 工作流引擎（来自 t3-agent-flow）
+│   ├── step.schema.json       # 步骤字段与上下文策略契约
 │   └── templates/             # STATE / EMPLOYEES / PLAN / HANDOFF 模板
 ├── assets/roles/              # 示例角色规范（analyst / designer / implementer / backend-dev / frontend-dev / tester / reviewer）
 ├── templates/plans.json       # 内置 2/3/4 员工模板
 ├── public/                    # 原生 SPA（index.html / styles.css / app.js）
-├── tests/                     # Node 集成/单元测试 + 引擎 Python 测试
+├── tests/                     # Node 单元/集成/契约/E2E 测试
 ├── docs/architecture.md       # 详细架构、时序、状态与扩展说明
 ├── package.json
 └── LICENSE
@@ -387,9 +387,9 @@ t3-agent-console/
 **每次改动上库前必须通过 `npm run verify`（= `npm run check && npm test`）。** 完整测试分层、CI 矩阵、合并前检查清单见 [docs/testing.md](docs/testing.md)。
 
 ```bash
-npm run verify    # 上库前必跑：自动语法/编译检查 + 全部 Node/Python 测试（含 mock E2E/CLI/文档契约）
-npm run check     # 自动遍历全仓库 JS/MJS + Python 语法/编译检查
-npm test          # Node 全量测试（单元/API/CLI/文档契约/独立进程 README mock E2E）+ Python 引擎测试
+npm run verify    # 上库前必跑：自动语法检查 + 全部 Node 测试（含 mock E2E/CLI/文档与 CLI JSON 契约）
+npm run check     # 自动遍历全仓库 JS/MJS 与 site/*.html 内联脚本语法检查
+npm test          # Node 全量测试（单元/API/CLI/文档契约/独立进程 README mock E2E）
 npm run test:docs # 基础资产/无定制内容/README/API/CLI/CI 契约
 npm run test:cli  # employee-memory CLI 工作区解析与 host-watch 命令测试
 npm run test:e2e  # 独立进程 + 外部工作区的内容团队 4 步 mock E2E
@@ -401,12 +401,11 @@ AGENT_CONSOLE_LIVE_T3=1 npm run smoke:t3
 AGENT_CONSOLE_LIVE_T3_CLI=1 AGENT_CONSOLE_T3_PROVIDER=<provider> AGENT_CONSOLE_T3_MODEL=<model> npm run smoke:cli
 ```
 
-CI（`.github/workflows/test.yml`）在 `pull_request`、`push main`、`workflow_dispatch` 上运行：static job（自动语法检查 + 文档契约 + CLI 测试）+ Node 18/20/24 × Python 3.9/3.11 测试矩阵（含独立进程 mock E2E）；任一失败不应合并/上库。真实 T3 线程与真机能力属于需人工/受控环境 smoke 的 `[BOUND]` 验证项，见 `docs/testing.md` 的发布检查清单。
+CI（`.github/workflows/test.yml`）在 `pull_request`、`push main`、`workflow_dispatch` 上运行：static job（自动语法检查 + 文档契约 + CLI 测试）+ Node 18/20/24 测试矩阵（含独立进程 mock E2E）；任一失败不应合并/上库。真实 T3 线程与真机能力属于需人工/受控环境 smoke 的 `[BOUND]` 验证项，见 `docs/testing.md` 的发布检查清单。
 
 验证覆盖：
 
-- **Node 测试**：mock 模式下 4 员工 fan-out/fan-in 完整任务、产物落盘与预览、同线程跨任务复用、重置并重跑；3 步线性模板；员工 `BLOCKED` → 审批批准恢复 / 拒绝阻塞；无效任务 ID、非法 DAG、路径穿越防护；MCP 客户端/T3 Bridge（initialize、会话头、launch/send/wait/read、协议解析、401 错误、工具 isError）；配置优先级与 Token 不回显；MockBridge。
-- **Python 测试**：`engine/agent_flow.py` 的 DAG、环检测、step 重试耗尽、同员工并发限制、`plan --replace`、reset 级联、审批、SKIP/BLOCK、注册表校验（9 项）。
+- **Node 测试**：纯 Node DAG 引擎（`lib/dag-state.mjs`）、环检测、重试耗尽、同员工并发限制、`plan --replace`、reset 级联、审批、SKIP/BLOCK、注册表校验；mock 模式下 4 员工 fan-out/fan-in 完整任务、产物落盘与预览、同线程跨任务复用、重置并重跑；3 步线性模板；员工 `BLOCKED` → 审批批准恢复 / 拒绝阻塞；无效任务 ID、非法 DAG、路径穿越防护；MCP 客户端 / T3 Bridge / `t3 v0.1.17` CLI JSON 契约（golden fixtures）；配置优先级与 Token 不回显；MockBridge。
 - **真实联调**：在 T3 Code `0.1.17` 环境中通过 `POST /api/t3/test` 验证 MCP 连接，并用真实模式完成过一个只写交接文件的冒烟任务（`t3_thread_launch` → 员工线程回传 PASS → `STATE.json` 为 `DONE`）。
 
 ## 安全与边界
