@@ -4,9 +4,9 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="light" />
-  <title>T3 Agent Console · 一句话拉起一支能长期干活的 AI 团队</title>
-  <meta name="description" content="寄生于 T3 Code 原生独立线程的极薄确定性多员工编排层：一句话随叫随建、随时绕过老板直聊不串单、纯 Node 确定性 DAG（编排不唤醒老板模型）、知识边界由你说了算。" />
-  <meta property="og:title" content="T3 Agent Console · 一句话拉起一支能长期干活的 AI 团队" />
+  <title>T3 Agent Console · 独立线程的自由，Subagent 的自动化</title>
+  <meta name="description" content="给长期可直聊的 T3 Code 独立线程，补上 Subagent 才有的自动分活、上下文接力与完成回调。不另起客户端、零外部依赖、知识边界由你说了算。" />
+  <meta property="og:title" content="T3 Agent Console · 独立线程的自由，Subagent 的自动化" />
   <meta property="og:description" content="不另起聊天客户端 · 不 fork T3 Code · 零外部依赖 · 零数据库 · 零遥测。" />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://wonghiu45.github.io/t3-agent-console/" />
@@ -730,11 +730,11 @@
     <section class="hero">
       <div class="eyebrow">
         <span class="pulse" aria-hidden="true"></span>
-        <span>开源 · 零依赖 · 寄生于 T3 Code 原生独立线程</span>
+        <span>开源 · 零依赖 · 基于 T3 Code 原生独立线程</span>
       </div>
-      <h1>一句话，拉起一支能长期干活的 AI 团队</h1>
+      <h1>独立线程的自由，<br />Subagent 的自动化</h1>
       <p class="lead">
-        不另起聊天客户端、不配工单看板。把 <strong>T3 Code 独立顶层线程</strong>变成你的固定员工——<strong>随时绕过老板直聊</strong>、<strong>编排流转不唤醒老板模型</strong>、<strong>知识边界完全由你说了算</strong>。
+        不想手动开一堆对话搬运上下文、盯回调，也不想只用用完即走的 Subagent 处处绕回大 Agent。<strong>T3 Agent Console</strong> 给长期可直聊的顶层线程，补上<strong>自动分活、上下文接力与完成回调</strong>。
       </p>
       <div class="hero-actions">
         <a class="btn btn-primary" href="#quickstart">30 秒上手</a>
@@ -794,8 +794,8 @@
           <div class="metric-label">经验包上限 + 自动轮转接棒</div>
         </div>
         <div class="metric">
-          <div class="metric-num">23.7s</div>
-          <div class="metric-label">80 项 Node 测试全量通过</div>
+          <div class="metric-num">25s</div>
+          <div class="metric-label">83 项 Node 测试全量通过</div>
         </div>
       </div>
     </section>
@@ -923,55 +923,55 @@
     <section id="compare">
       <div class="section-head">
         <div class="section-kicker">Comparison</div>
-        <h2>和常见方案比，它好在哪里？</h2>
-        <p class="section-sub">把“临时子代理”和“重型看板平台”之间的空白补上。</p>
+        <h2>卡在两种极端之间的那个折中解</h2>
+        <p class="section-sub">把「手动维护多个对话」和「只能经过大 Agent 的 Subagent」各自的好东西拼到一起。</p>
       </div>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
               <th>对比维度</th>
-              <th>看板 / 评论接力类框架</th>
-              <th>临时子代理</th>
+              <th>手动开多个对话</th>
+              <th>Subagent（子代理）</th>
               <th class="col-hl">T3 Agent Console</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td>启动门槛</td>
-              <td>先建员工、Squad、工单卡</td>
-              <td>一句话</td>
-              <td class="col-hl"><strong>一句话现场建队并开跑</strong></td>
-            </tr>
-            <tr>
-              <td>长期员工 &amp; 绕过老板直聊</td>
-              <td>需进工单评论流</td>
-              <td class="no">✗ 一次性</td>
+              <td>长期保留 &amp; 绕过老板直聊</td>
+              <td><span class="yes">✓</span></td>
+              <td class="no">✗ 绑在父对话下</td>
               <td class="col-hl"><span class="yes">✓</span> T3 原生顶层线程</td>
             </tr>
             <tr>
-              <td>中间步骤流转成本</td>
-              <td>反复唤醒主管读评论</td>
-              <td>视模型决定</td>
-              <td class="col-hl"><strong>纯 Node DAG（不唤醒老板）</strong></td>
+              <td>自动分活与上下文接力</td>
+              <td class="no">✗ 全靠手动搬运</td>
+              <td><span class="yes">✓</span></td>
+              <td class="col-hl"><span class="yes">✓</span> 自动建队 + 产物/经验传递</td>
+            </tr>
+            <tr>
+              <td>完成后自动回调</td>
+              <td class="no">✗ 自己盯多个窗口</td>
+              <td><span class="yes">✓</span></td>
+              <td class="col-hl"><span class="yes">✓</span> 终态 / 审批 / 阻塞自动通知</td>
             </tr>
             <tr>
               <td>人机并发防串单</td>
-              <td>靠工单隔离</td>
+              <td>需自行避让</td>
               <td class="no">✗ 不适用</td>
-              <td class="col-hl"><span class="yes">✓</span> <code>run_id</code> 精确隔离</td>
+              <td class="col-hl"><span class="yes">✓</span> 原生排队 + <code>run_id</code> 隔离</td>
             </tr>
             <tr>
               <td>知识库按岗位硬隔离</td>
-              <td>需自行配置</td>
+              <td>靠手工粘贴控制</td>
               <td class="no">✗ 无</td>
               <td class="col-hl"><span class="yes">✓</span> <code>none</code> / <code>scoped</code> / <code>shared</code></td>
             </tr>
             <tr>
-              <td>长对话防 Token 膨胀</td>
-              <td>需自建压缩</td>
-              <td>一次性</td>
-              <td class="col-hl"><span class="yes">✓</span> 精简续轮 + 自动轮转接棒</td>
+              <td>中间步骤流转成本</td>
+              <td>人工调度</td>
+              <td>视模型决定</td>
+              <td class="col-hl"><strong>纯 Node DAG（不唤醒老板）</strong></td>
             </tr>
           </tbody>
         </table>
