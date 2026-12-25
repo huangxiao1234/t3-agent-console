@@ -534,7 +534,7 @@
       color: var(--muted);
       line-height: 1.65;
     }
-    .card code, td code {
+    .card code, td code, .step-card code, .section-sub code {
       font-family: var(--mono);
       font-size: 12px;
       color: #312e81;
@@ -716,6 +716,7 @@
       <nav class="nav-links" aria-label="主导航">
         <a href="#features">核心特性</a>
         <a href="#quickstart">30 秒上手</a>
+        <a href="#best-practices">最佳实践</a>
         <a href="#compare">方案对比</a>
       </nav>
       <a class="nav-cta" href="https://github.com/wonghiu45/t3-agent-console" target="_blank" rel="noreferrer">
@@ -884,6 +885,37 @@
         <div class="prompt-body">
           <p class="prompt-text" id="prompt-text"></p>
           <button class="copy-btn" type="button" data-copy="#prompt-text">复制提示词</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="best-practices">
+      <div class="section-head">
+        <div class="section-kicker">Best Practices</div>
+        <h2>装一层 Skill，在任意仓库一句唤起</h2>
+        <p class="section-sub">Skill 是任意项目的“一键点火按钮”，<code>t3-agent-console</code> 仍是底下那台确定性发动机。</p>
+      </div>
+      <div style="text-align:center;margin:-18px 0 32px">
+        <div class="clone-bar">
+          <code id="skill-cmd">node scripts/install-skill.mjs --target all</code>
+          <button class="copy-btn" type="button" data-copy="#skill-cmd">复制</button>
+        </div>
+      </div>
+      <div class="steps-grid" style="margin-bottom:0">
+        <div class="step-card">
+          <div class="step-num">01 / SKILL 入口</div>
+          <h3>全局装一次，跨项目调用</h3>
+          <p>一键安装到 <code>~/.agents/skills</code>、<code>~/.codex/skills</code>、<code>~/.gemini/config/skills</code>；在任何业务仓库新开对话，Agent 会按需加载 <code>SKILL.md</code> 唤起本框架。</p>
+        </div>
+        <div class="step-card">
+          <div class="step-num">02 / 工作区隔离</div>
+          <h3>共享员工池 vs 独立团队</h3>
+          <p>多仓库共用同一批验证员/架构师，就把 <code>AGENT_FLOW_WORKSPACE</code> 指向同一个中央目录；需要团队彻底隔离就指向各自目录（双开换 <code>PORT</code> 与 <code>AGENT_CONSOLE_DATA</code>）。</p>
+        </div>
+        <div class="step-card">
+          <div class="step-num">03 / 成本闭环</div>
+          <h3>隔离 + 子代理 + 看账本</h3>
+          <p>高频岗位配 <code>knowledge_mode: scoped/none</code>，脏活交给临时 <code>delegate_task</code> 子代理，定期跑 <code>employee.mjs stats</code> 盯住 <code>avg_prompt_chars</code> 与自动轮转次数。</p>
         </div>
       </div>
     </section>
