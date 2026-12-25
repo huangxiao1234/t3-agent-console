@@ -27,6 +27,7 @@
 | 长对话防膨胀 | 需自建压缩 | 一次性 | **✅ 精简续轮 + 自动轮转接棒** |
 
 > **30 秒上手**：Clone 本仓库 → 用 T3 Code 打开目录新建一个对话 → 直接把下面任意一段提示词发给它，剩下的交给 Agent。
+> **想在任意仓库一句唤起？** 运行 `node scripts/install-skill.mjs`（支持 `--target agents|codex|gemini|all`）安装轻量入口 Skill（`skills/t3-agent-console/SKILL.md`）。
 > （完整底层说明与手动启动方式见下文；也可配合可视化 Web 控制台查看 DAG、审批与预览产物。）
 
 ---

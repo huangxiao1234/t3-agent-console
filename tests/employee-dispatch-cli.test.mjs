@@ -74,7 +74,7 @@ test("employee CLI and API bind/retire protect active bindings unless forced", a
     );
     assert.equal(JSON.parse(out).employee.threadId, "thread-d2");
 
-    // CLI list sees updated binding
+    // CLI list sees updated binding and full observability fields
     const { stdout: listOut } = await execFileAsync(
       process.execPath,
       [path.join(ROOT, "scripts", "employee.mjs"), "list", "--workspace", workspace, "--json"],
@@ -82,6 +82,20 @@ test("employee CLI and API bind/retire protect active bindings unless forced", a
     );
     const designer = JSON.parse(listOut).employees.find((e) => e.employee_id === "designer");
     assert.equal(designer.threadId, "thread-d2");
+    assert.equal(designer.knowledge_mode, "auto");
+    assert.deepEqual(designer.knowledge_dirs, []);
+    assert.equal(designer.environmentId, "");
+    assert.equal(designer.run_count, 0);
+    assert.equal(designer.archived_count, 0);
+
+    // GET /api/employees exposes the same metadata fields
+    const apiEmps = await (await fetch(`${base}/api/employees`)).json();
+    const apiDesigner = apiEmps.employees.find((e) => e.employee_id === "designer");
+    assert.equal(apiDesigner.knowledge_mode, "auto");
+    assert.deepEqual(apiDesigner.knowledge_dirs, []);
+    assert.equal(apiDesigner.environmentId, "");
+    assert.equal(apiDesigner.run_count, 0);
+    assert.deepEqual(apiDesigner.archived_threads, []);
 
     // Retire via API keeps threadId for audit and sets status=retired
     const retire = await fetch(`${base}/api/employees/retire`, {
@@ -177,6 +191,33 @@ test("dispatch CLI submits task immediately and queries status against mock serv
     assert.equal(JSON.parse(statusRaw).task.status, "DONE");
   } finally {
     await app.close();
+    await removeDir(tmp);
+  }
+});
+
+test("install-skill CLI installs SKILL.md safely and protects edits unless --force", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3-skill-install-"));
+  try {
+    const targetDir = path.join(tmp, "skills");
+    const script = path.join(ROOT, "scripts", "install-skill.mjs");
+    await execFileAsync(process.execPath, [script, "--dir", targetDir], { encoding: "utf8" });
+    const installed = path.join(targetDir, "t3-agent-console", "SKILL.md");
+    assert.ok(fs.existsSync(installed));
+    assert.match(fs.readFileSync(installed, "utf8"), /^---\r?\nname: t3-agent-console/m);
+
+    // Idempotent second run
+    const second = await execFileAsync(process.execPath, [script, "--dir", targetDir], { encoding: "utf8" });
+    assert.match(second.stdout, /已是最新/);
+
+    // Modified file rejected without --force, updated with --force
+    fs.writeFileSync(installed, "custom edits\n", "utf8");
+    await assert.rejects(
+      () => execFileAsync(process.execPath, [script, "--dir", targetDir], { encoding: "utf8" }),
+      /已存在且内容不同/,
+    );
+    await execFileAsync(process.execPath, [script, "--dir", targetDir, "--force"], { encoding: "utf8" });
+    assert.match(fs.readFileSync(installed, "utf8"), /^---\r?\nname: t3-agent-console/m);
+  } finally {
     await removeDir(tmp);
   }
 });

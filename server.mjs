@@ -634,6 +634,11 @@ export function createConsoleServer(options = {}) {
           created_at: entry.created_at || null,
           last_used_at: entry.last_used_at || null,
           last_task_id: entry.last_task_id || null,
+          knowledge_mode: entry.knowledge_mode || "auto",
+          knowledge_dirs: Array.isArray(entry.knowledge_dirs) ? entry.knowledge_dirs : [],
+          environmentId: entry.environmentId || "",
+          run_count: Number(entry.run_count) || 0,
+          archived_threads: Array.isArray(entry.archived_threads) ? entry.archived_threads : [],
         };
       });
       return sendJson(res, 200, {
@@ -884,7 +889,13 @@ if (isMain) {
       }
       console.log(`  ➜ 执行模式:   ${config.mode === "mock" ? "本地演示模拟 (mock)" : "T3 Code 真实线程 (t3)"}`);
       console.log(
-        `  ➜ T3 连接:    ${config.t3.configured ? `已配置（${config.t3.tokenSource}）` : "未配置（可在界面设置、切换 CLI 通道或从 T3 Code 环境启动）"}`,
+        `  ➜ T3 连接:    ${
+          config.mode === "mock"
+            ? "演示模式跳过（当前 mock）"
+            : config.t3.configured
+              ? `已配置（${config.t3.tokenSource}）`
+              : "未配置（可在界面设置、切换 CLI 通道或从 T3 Code 环境启动）"
+        }`,
       );
       if (config.mode === "t3" && !config.t3.configured) {
         console.log("     提示：未检测到 T3 Code MCP Token，可在控制台设置中切换演示模式、官方 CLI 通道或填写 Token。\n");

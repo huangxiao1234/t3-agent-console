@@ -80,6 +80,41 @@ test("preflight report and plan preview are read-only and report knowledge/role 
     plan.steps[0].context_policy = "checkpoint";
     assert.ok(previewPlanInjection({ workspaceRoot: tmp, plan }).steps[0].checkpoint_chars > 0);
     assert.equal(fs.existsSync(path.join(tmp, ".agent-flow")), false, "preview must not create task runtime dirs");
+
+    // previewPlanInjection inherits knowledge_mode/knowledge_dirs from employee registry snapshot
+    fs.mkdirSync(path.join(tmp, ".agent-flow"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmp, ".agent-flow", "employees.json"),
+      JSON.stringify({
+        schema_version: 2,
+        updated_at: "2026-12-25T00:00:00Z",
+        employees: {
+          analyst: {
+            role: "分析师",
+            role_file: ".agents/roles/analyst.md",
+            threadId: null,
+            link: null,
+            status: "uninitialized",
+            created_at: null,
+            last_used_at: null,
+            last_task_id: null,
+            knowledge_mode: "none",
+            knowledge_dirs: [],
+          },
+        },
+      }),
+      "utf8",
+    );
+    const inheritedNone = previewPlanInjection({
+      workspaceRoot: tmp,
+      request: "部署流程",
+      plan: {
+        employees: { analyst: { name: "分析师", role_file: ".agents/roles/analyst.md" } },
+        steps: [{ id: "s1", title: "部署流程检查", employee: "analyst", outputs: ["out/s1.md"] }],
+      },
+    }).steps[0];
+    assert.equal(inheritedNone.knowledge_mode, "none");
+    assert.equal(inheritedNone.knowledge_entries.length, 0);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

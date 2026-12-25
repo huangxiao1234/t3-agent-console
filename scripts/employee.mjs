@@ -87,6 +87,11 @@ async function main() {
       status: raw?.status || "uninitialized",
       threadId: raw?.threadId || raw?.thread_id || null,
       link: raw?.link || null,
+      environmentId: raw?.environmentId || "",
+      knowledge_mode: raw?.knowledge_mode || "auto",
+      knowledge_dirs: Array.isArray(raw?.knowledge_dirs) ? raw.knowledge_dirs : [],
+      run_count: Number(raw?.run_count) || 0,
+      archived_count: Array.isArray(raw?.archived_threads) ? raw.archived_threads.length : 0,
       last_task_id: raw?.last_task_id || null,
       last_used_at: raw?.last_used_at || null,
     }));
@@ -96,7 +101,9 @@ async function main() {
       console.log(`工作区 ${opts.workspace} 暂无员工记录`);
     } else {
       for (const e of employees) {
-        console.log(`${e.employee_id}\t${e.status}\t${e.threadId || "-"}\t${e.role}\t${e.role_file}`);
+        const kb = e.knowledge_mode === "scoped" ? `scoped:${e.knowledge_dirs.join(",") || "-"}` : e.knowledge_mode;
+        const env = e.environmentId ? `env=${e.environmentId}` : "local";
+        console.log(`${e.employee_id}\t${e.status}\t${env}\truns=${e.run_count}\tkb=${kb}\t${e.threadId || "-"}\t${e.role}\t${e.role_file}`);
       }
     }
     return 0;
